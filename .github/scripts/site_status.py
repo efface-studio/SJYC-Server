@@ -1,8 +1,10 @@
 """중구청소년센터 운영 상태가 변할 때 전용 Discord 채널에 알린다."""
 import json
 import os
+import re
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 SITE = 'https://sjyc.efface.dev'
@@ -11,16 +13,35 @@ DEPLOYMENTS = {'success': '성공', 'failure': '실패', 'error': '오류'}
 
 
 def check(url, api=False):
-    try:
-        with urlopen(Request(url, headers={'User-Agent': 'SJYC-health'}), timeout=12) as response:
-            if response.status != 200 or response.url.split('/')[2] != SITE.split('/')[2]:
-                return False
-            if api:
-                data = json.loads(response.read(4096))
-                return data == {'success': True, 'data': {'status': 'ok'}}
-            return 'text/html' in response.headers.get_content_type() and '중구청소년센터' in response.read(262144).decode('utf-8', 'replace')
-    except (OSError, URLError, ValueError):
+    target = 'api' if api else 'web'
+    request = Request(url, headers={'User-Agent': 'SJYC-health', 'Cache-Control': 'no-cache'})
+
+    def failure(reason, status=None, headers=None):
+        details = {'target': target, 'reason': reason, 'status': status}
+        for key in ('CF-Ray', 'X-Request-Id'):
+            value = (headers or {}).get(key, '')
+            if re.fullmatch(r'[a-zA-Z0-9-]{1,80}', value):
+                details[key] = value
+        print(json.dumps(details, ensure_ascii=False))
         return False
+
+    try:
+        with urlopen(request, timeout=12) as response:
+            if response.status != 200 or response.url.split('/')[2] != SITE.split('/')[2]:
+                return failure('unexpected-response', response.status, response.headers)
+            if api:
+                try:
+                    valid = json.loads(response.read(4096)) == {'success': True, 'data': {'status': 'ok'}}
+                except ValueError:
+                    valid = False
+            else:
+                valid = response.headers.get_content_type() == 'text/html' and '중구청소년센터' in response.read(262144).decode('utf-8', 'replace')
+            return valid or failure('unexpected-body', response.status, response.headers)
+    except HTTPError as error:
+        with error:
+            return failure('http-error', error.code, error.headers)
+    except (OSError, URLError, HTTPException) as error:
+        return failure(type(error).__name__)
 
 
 def github(path):
