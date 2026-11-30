@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -13,6 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -36,6 +40,8 @@ jobs:
       REDIS_URL_TEST: redis://localhost:6381/15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
 
@@ -64,3 +70,12 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Compare migrated database with the Prisma schema
+        run: pnpm exec prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
+
+      - name: Exercise built API through PostgreSQL and Redis outages
+        env:
+          DB_CONTAINER: ${{ job.services.postgres.id }}
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: bash .github/scripts/runtime-smoke.sh "$DB_CONTAINER" "$REDIS_CONTAINER"
