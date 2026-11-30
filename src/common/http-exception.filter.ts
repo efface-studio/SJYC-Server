@@ -2,6 +2,7 @@ import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '
 import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { DEFAULT_MESSAGE, type ApiErrorCode, type ConflictReason } from '../shared/api/errors';
+import { isDatabaseUnavailable } from '../prisma/prisma.service';
 import { AppException } from './app-exception';
 import { logger } from './logger';
 
@@ -31,6 +32,9 @@ export function toErrorResponse(e: unknown): { status: number; body: ErrorBody }
       body: { code: e.code, message: e.message, ...e.detail },
     };
   }
+  if (isDatabaseUnavailable(e) || (e instanceof Error && e.name === 'MaxRetriesPerRequestError')) {
+    return { status: 503, body: { code: 'SERVER', message: DEFAULT_MESSAGE.SERVER } };
+  }
   if (e instanceof Prisma.PrismaClientKnownRequestError) {
     if (e.code === 'P2002') {
       return {
@@ -55,8 +59,22 @@ export function toErrorResponse(e: unknown): { status: number; body: ErrorBody }
 export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) {
+      logger.warn({ requestId: res.getHeader('x-request-id') }, '전송 중 오류로 응답을 종료합니다');
+      res.destroy();
+      return;
+    }
     const { status, body } = toErrorResponse(exception);
-    if (status >= 500) logger.error({ err: exception }, '처리하지 못한 오류');
+    if (status === 503 && body.code === 'SERVER')
+      logger.warn(
+        {
+          requestId: res.getHeader('x-request-id'),
+          errorType: exception instanceof Error ? exception.name : 'unknown',
+        },
+        '저장소 연결을 일시적으로 사용할 수 없습니다',
+      );
+    else if (status >= 500) logger.error({ err: exception }, '처리하지 못한 오류');
     res.status(status).json({ success: false, error: body });
   }
 }

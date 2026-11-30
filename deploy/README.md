@@ -53,3 +53,18 @@ curl -i https://sjyc.efface.dev/api/v1/auth/session
 ## Mac 화면 꺼짐과 잠자기
 
 `dev.efface.sjyc.awake`는 로그인 시 `/usr/bin/caffeinate -is`를 실행하는 전용 LaunchAgent다. 배포 디렉터리의 같은 이름 plist를 `~/Library/LaunchAgents`에 설치하고 `launchctl bootstrap`으로 등록한다. 화면 잠금과 디스플레이 자동 꺼짐은 허용하며 유휴 상태에서 시스템이 잠드는 것을 막는다. `pmset -g assertions`와 LaunchAgent PID로 적용 상태를 확인한다. 이 호스트가 실제로 시스템 잠자기에 들어가거나 인터넷 연결을 잃으면 외부 요청을 처리할 수 없다.
+
+### 로그인 후 운영 DB와 Redis 기동
+
+OrbStack을 사용하는 운영 Mac에서 앱의 로그인 시 자동 실행이 꺼져 있다면, 아래 LaunchAgent를 운영 계정에 한 번 설치한다. 로그인할 때 OrbStack을 백그라운드로 열고, 기존 PostgreSQL과 Redis 컨테이너는 Compose의 `restart: unless-stopped` 정책을 따른다.
+
+```sh
+install -m 600 deploy/dev.efface.sjyc.container-runtime.plist "$HOME/Library/LaunchAgents/"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.efface.sjyc.container-runtime.plist"
+```
+
+### 외부 API만 502인 경우
+
+같은 시각의 공개 웹·API, 현재 슬롯의 루프백 API, 커넥터의 `/ready` 응답을 각각 확인한다. 외부 점검의 `CF-Ray`와 `X-Request-Id`가 있으면 오류 시각과 함께 보관한다. Cloudflare 분석에서 해당 호스트와 경로의 엣지·원본 응답 상태를 비교하고, 커넥터별 원본 연결 오류와 API 로그를 대조한다.
+
+루프백 API와 커넥터가 정상인데 외부 API만 실패하면 정상 커넥터를 유지한다. Cloudflare의 연결 목록에서 같은 터널에 연결된 다른 커넥터가 있는지, 각 커넥터의 API 대상이 활성 슬롯과 일치하는지 확인한 뒤 장애가 확인된 대상만 복구한다.

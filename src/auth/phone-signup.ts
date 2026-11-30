@@ -64,22 +64,39 @@ async function lock(tx: Prisma.TransactionClient, scope: string) {
 }
 @Injectable()
 export class PhoneSignup implements OnModuleInit, OnModuleDestroy {
-  private cleanup?: ReturnType<typeof setInterval>;
+  private cleanup?: ReturnType<typeof setTimeout>;
+  private cleanupDelay = 60_000;
   constructor(
     private readonly db: PrismaService,
     private readonly sms: SignupSms,
     private readonly limit: RateLimitService,
   ) {}
   onModuleInit() {
-    this.cleanup = setInterval(() => {
-      void this.db.signupPhoneChallenge
-        .deleteMany({ where: { expiresAt: { lt: new Date() } } })
-        .catch(() => logger.warn('만료된 가입 인증 요청 정리에 실패했습니다'));
-    }, 60000);
+    this.scheduleCleanup();
+  }
+  private scheduleCleanup() {
+    this.cleanup = setTimeout(() => void this.cleanExpired(), this.cleanupDelay);
     this.cleanup.unref();
   }
+  private async cleanExpired() {
+    try {
+      await this.db.signupPhoneChallenge.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+      if (this.cleanupDelay !== 60_000) logger.info('만료된 가입 인증 요청 정리가 복구됐습니다');
+      this.cleanupDelay = 60_000;
+    } catch (err) {
+      if (this.cleanupDelay === 60_000)
+        logger.warn(
+          { errorType: err instanceof Error ? err.name : 'unknown' },
+          '만료된 가입 인증 요청 정리에 실패했습니다',
+        );
+      this.cleanupDelay = Math.min(this.cleanupDelay * 2, 15 * 60_000);
+    } finally {
+      if (this.cleanup) this.scheduleCleanup();
+    }
+  }
   onModuleDestroy() {
-    clearInterval(this.cleanup);
+    clearTimeout(this.cleanup);
+    this.cleanup = undefined;
   }
   async view(ticket: string) {
     return publicState(await this.read(ticket));
