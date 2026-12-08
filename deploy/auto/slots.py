@@ -71,11 +71,14 @@ def conf(label):
 def install_slot(repo, previous, target, release, sha):
     label, port = target
     config = plistlib.loads(conf(previous).read_bytes())
+    suffix = "-green" if label.endswith("-green") else ""
+    log = PROD / ("api" + suffix + ".log") if repo == "Server" else ROOT / ("web" + suffix + ".log")
+    error_log = PROD / ("error" + suffix + ".log") if repo == "Server" else log
     config.update(
         Label=conf(label).stem,
         WorkingDirectory=str(release),
-        StandardOutPath=str(PROD / (label + ".log")),
-        StandardErrorPath=str(PROD / (label + "-error.log")),
+        StandardOutPath=str(log),
+        StandardErrorPath=str(error_log),
     )
     env = config.setdefault("EnvironmentVariables", {})
     env.update(PORT=str(port), SJYC_DEPLOY_SHA=sha)
