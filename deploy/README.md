@@ -53,3 +53,13 @@ curl -i https://sjyc.efface.dev/api/v1/auth/session
 ## Mac 화면 꺼짐과 잠자기
 
 `dev.efface.sjyc.awake`는 로그인 시 `/usr/bin/caffeinate -is`를 실행하는 전용 LaunchAgent다. 배포 디렉터리의 같은 이름 plist를 `~/Library/LaunchAgents`에 설치하고 `launchctl bootstrap`으로 등록한다. 화면 잠금과 디스플레이 자동 꺼짐은 허용하며 유휴 상태에서 시스템이 잠드는 것을 막는다. `pmset -g assertions`와 LaunchAgent PID로 적용 상태를 확인한다. 이 호스트가 실제로 시스템 잠자기에 들어가거나 인터넷 연결을 잃으면 외부 요청을 처리할 수 없다.
+
+## Windows에서 PR을 머지한 뒤의 운영 배포
+
+`SJYC-Server`, `SJYC-Client`, `SJYC-Mobile`은 각 저장소의 main push CI가 통과하면 운영 산출물을 GitHub Actions에 보관합니다. 로그인한 운영 Mac의 `dev.efface.sjyc.auto-deploy`가 2분 간격으로 확인합니다. 머지된 PR, 현재 main 커밋, 성공한 push 실행, 아카이브의 SHA-256이 모두 일치해야 배포합니다. 연속 머지로 대체된 커밋은 최신 main에 포함됩니다.
+
+- 서버·웹은 대기 슬롯을 로컬에서 기동한 뒤 Cloudflare Tunnel 경로를 전환합니다. API는 DB·Redis와 실행 커밋, 웹은 커밋 표시 파일과 홈페이지를 검사합니다. 전환 검증이 실패하면 직전 경로를 복원합니다. 데이터를 제거하거나 다시 쓰는 마이그레이션은 운영자 검토를 위해 멈춥니다.
+- 모바일은 스토어 빌드 3과 같은 런타임의 유저앱 iOS를 배포합니다. CI에는 앱에 내장된 **공개** 인증서만 전달합니다. Mac이 번들을 서명해 커밋별 불변 디렉터리에 등록합니다. 운영 콘솔의 자동 발행 설정이 켜져 있어야 즉시 기기로 전달됩니다. Android와 관리자 앱은 별도 배포 대상입니다.
+- Windows에서는 머지 커밋의 `deploy/production-mac` 상태와 저장소의 Releases에서 결과를 확인합니다. 성공한 배포마다 한국시간 날짜와 순번으로 릴리스를 기록합니다.
+
+최초 설치 또는 배포 제어 스크립트 변경 시 운영 Mac에서 `/opt/homebrew/bin/python3 deploy/auto/install.py`를 실행합니다. 기존 운영 파일과 로그인한 `gh` 계정(세 저장소의 산출물 읽기, 상태·릴리스 쓰기)을 사용합니다. 설치기는 배포 이력을 보존합니다. 작업 로그와 재시도 상태는 `~/Library/Application Support/SJYC/auto-deploy/`에 있습니다. 운영 Mac의 로그인 세션과 네트워크가 필요합니다.

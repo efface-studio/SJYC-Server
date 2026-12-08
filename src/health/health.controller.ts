@@ -18,6 +18,12 @@ export class HealthController {
     await this.redis.ping();
     return { status: 'ok' };
   }
+
+  @Public()
+  @Get('deployment')
+  deployment() {
+    return { revision: process.env.SJYC_DEPLOY_SHA ?? null, userIosOta: 1 };
+  }
 }
 
 @Module({ controllers: [HealthController] })

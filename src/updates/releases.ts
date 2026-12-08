@@ -21,7 +21,14 @@ const batchSchema = z.object({
   user: z.object({ ios: variant, android: variant }),
   admin: z.object({ ios: variant, android: variant }),
 });
-export type ReleaseBatch = z.infer<typeof batchSchema> & { directory: string };
+const iosBatchSchema = batchSchema.omit({ admin: true }).extend({ user: z.object({ ios: variant }) });
+type Target = { flavor: z.infer<typeof flavorSchema>; platform: z.infer<typeof platformSchema> } & z.infer<
+  typeof variant
+>;
+export type ReleaseBatch = Pick<z.infer<typeof batchSchema>, 'createdAt' | 'message' | 'channel'> & {
+  targets: Target[];
+  directory: string;
+};
 export function releaseRoot() {
   const root = env().OTA_DIRECTORY;
   if (!root) throw new AppException('NOT_CONFIGURED', '앱 업데이트 저장소가 연결되지 않았습니다.');
@@ -29,20 +36,29 @@ export function releaseRoot() {
 }
 // 공개된 디렉터리는 불변이다. 앱의 주기적인 확인마다 디스크에서 다시 읽지 않는다.
 const indexCache = new Map<string, ReleaseBatch>();
-async function loadBatch(directory: string): Promise<ReleaseBatch> {
+async function loadBatch(directory: string, iosOnly: boolean): Promise<ReleaseBatch> {
   const cached = indexCache.get(directory);
   if (cached) return cached;
-  const batch = batchSchema.parse(JSON.parse(await readFile(join(directory, 'release.json'), 'utf8')));
-  for (const flavor of ['user', 'admin'] as const) {
-    for (const platform of ['ios', 'android'] as const) {
-      const item = batch[flavor][platform];
-      if (item.assetCount !== undefined) continue;
-      const manifest = JSON.parse(await readFile(join(directory, flavor + '-' + platform + '.json'), 'utf8'));
-      item.assetCount =
-        (manifest.launchAsset ? 1 : 0) + (Array.isArray(manifest.assets) ? manifest.assets.length : 0);
+  const file = JSON.parse(await readFile(join(directory, 'release.json'), 'utf8'));
+  const full = iosOnly ? undefined : batchSchema.parse(file);
+  const batch = full ?? iosBatchSchema.parse(file);
+  const targets: Target[] = [{ flavor: 'user', platform: 'ios', ...batch.user.ios }];
+  if (full) {
+    targets.push({ flavor: 'user', platform: 'android', ...full.user.android });
+    for (const platform of platformSchema.options) {
+      targets.push({ flavor: 'admin', platform, ...full.admin[platform] });
     }
   }
-  const row = { ...batch, directory };
+  for (const target of targets) {
+    if (target.assetCount !== undefined) continue;
+    const manifest = JSON.parse(
+      await readFile(join(directory, target.flavor + '-' + target.platform + '.json'), 'utf8'),
+    );
+    target.assetCount =
+      (manifest.launchAsset ? 1 : 0) + (Array.isArray(manifest.assets) ? manifest.assets.length : 0);
+  }
+  const { createdAt, message, channel } = batch;
+  const row = { createdAt, message, channel, directory, targets };
   if (indexCache.size >= 256) {
     const first = indexCache.keys().next();
     if (!first.done) indexCache.delete(first.value);
@@ -50,8 +66,9 @@ async function loadBatch(directory: string): Promise<ReleaseBatch> {
   indexCache.set(directory, row);
   return row;
 }
-export async function batches(): Promise<ReleaseBatch[]> {
-  const parent = join(releaseRoot(), 'releases');
+async function readDirectory(iosOnly: boolean): Promise<ReleaseBatch[]> {
+  const parent = join(releaseRoot(), iosOnly ? 'user-ios-releases' : 'releases');
+  const pattern = iosOnly ? /^[0-9a-f]{40}$/ : /^\d{13}-[0-9a-f-]{36}$/;
   let dirs;
   try {
     dirs = await readdir(parent, { withFileTypes: true });
@@ -61,8 +78,12 @@ export async function batches(): Promise<ReleaseBatch[]> {
   }
   return Promise.all(
     dirs
-      .filter((e) => e.isDirectory() && /^\d{13}-[0-9a-f-]{36}$/.test(e.name))
+      .filter((e) => e.isDirectory() && pattern.test(e.name))
       .sort((a, b) => b.name.localeCompare(a.name))
-      .map((e) => loadBatch(join(parent, e.name))),
+      .map((e) => loadBatch(join(parent, e.name), iosOnly)),
   );
+}
+
+export async function batches(): Promise<ReleaseBatch[]> {
+  return (await Promise.all([readDirectory(false), readDirectory(true)])).flat();
 }
