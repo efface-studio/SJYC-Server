@@ -84,28 +84,25 @@ export class ReleaseControls {
   private async originals() {
     const releases = await batches();
     return releases.flatMap((batch) =>
-      (['user', 'admin'] as const).flatMap((flavor) =>
-        (['ios', 'android'] as const).map((platform) => {
-          const { id, runtime, assetCount } = batch[flavor][platform];
-          const group = ['ota', flavor, platform, batch.channel, runtime].join(':');
-          return {
-            id,
-            group,
-            flavor,
-            platform,
-            channel: batch.channel,
-            runtime,
-            createdAt: batch.createdAt,
-            message: batch.message,
-            source: join(batch.directory, flavor + '-' + platform),
-            kind: 'UPDATE',
-            status: 'ACTIVE',
-            rolloutPercent: 100,
-            assetCount: assetCount ?? 0,
-            live: false,
-          } satisfies ReleaseRow;
-        }),
-      ),
+      batch.targets.map(({ flavor, platform, id, runtime, assetCount }) => {
+        const group = ['ota', flavor, platform, batch.channel, runtime].join(':');
+        return {
+          id,
+          group,
+          flavor,
+          platform,
+          channel: batch.channel,
+          runtime,
+          createdAt: batch.createdAt,
+          message: batch.message,
+          source: join(batch.directory, flavor + '-' + platform),
+          kind: 'UPDATE',
+          status: 'ACTIVE',
+          rolloutPercent: 100,
+          assetCount: assetCount ?? 0,
+          live: false,
+        } satisfies ReleaseRow;
+      }),
     );
   }
   private combine(originals: ReleaseRow[], state: State) {

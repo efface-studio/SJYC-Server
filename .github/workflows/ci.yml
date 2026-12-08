@@ -56,6 +56,9 @@ jobs:
       - name: Format check
         run: pnpm format:check
 
+      - name: Test production deployment controls
+        run: python3 -m unittest discover -s deploy/auto
+
       - name: Type check
         run: pnpm typecheck
 
@@ -79,3 +82,27 @@ jobs:
           DB_CONTAINER: ${{ job.services.postgres.id }}
           REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: bash .github/scripts/runtime-smoke.sh "$DB_CONTAINER" "$REDIS_CONTAINER"
+
+  production-artifact:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Package the production build
+        run: bash .github/scripts/package-production.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ github.sha }}
+          path: ${{ runner.temp }}/production.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
