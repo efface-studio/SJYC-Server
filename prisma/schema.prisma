@@ -54,6 +54,9 @@ model User {
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
 
+  visits CenterVisit[]
+  rentals Rental[]
+  waits ProgramWait[]
   socialIdentities SocialIdentity[]
   profilePhoto       UserProfilePhoto?
   sessions           Session[]
@@ -197,6 +200,10 @@ model Program {
   cancelDeadline  DateTime
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
+  onsiteEnabled Boolean @default(false)
+  waitlistEnabled Boolean @default(false)
+  waits ProgramWait[]
+  onsiteGroups OnsiteGroup[]
   applications    ProgramApplication[]
 
   @@index([status, recruitEndsAt])
@@ -259,6 +266,10 @@ model SpaceReservation {
   /// HH:MM
   startTime     String
   endTime       String
+  checkedInAt DateTime?
+  checkedOutAt DateTime?
+  kioskUse String?
+  companions Json?
   headcount     Int
   purpose       String
   status        ReservationStatus @default(pending)
@@ -553,4 +564,98 @@ model SignupPhoneChallenge {
   codeExpiresAt DateTime
   expiresAt DateTime
   @@index([expiresAt])
+}
+
+model CenterVisit {
+  id            String    @id @default(cuid())
+  requestId     String    @unique
+  userId        String?
+  user          User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  day           String
+  containsYouth Boolean?
+  party         Json?
+  enteredAt     DateTime  @default(now())
+  exitedAt      DateTime?
+
+  @@index([userId, day])
+}
+
+model ProgramWait {
+  id        String   @id @default(cuid())
+  programId String
+  program   Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([programId, userId])
+}
+
+model OnsiteGroup {
+  id        String   @id
+  programId String
+  program   Program  @relation(fields: [programId], references: [id])
+  count     Int
+  party     Json
+  createdAt DateTime @default(now())
+}
+
+model RentalItem {
+  id              String       @id @default(cuid())
+  name            String
+  category        String
+  description     String
+  stock           Int
+  maxQuantity     Int
+  durationMinutes Int
+  pickupMinutes   Int
+  pickup          String
+  returnPlace     String
+  linkedIds       String[]     @default([])
+  membersOnly     Boolean      @default(false)
+  selfService     Boolean      @default(false)
+  published       Boolean      @default(true)
+  lines           RentalLine[]
+}
+
+enum RentalStatus {
+  pending
+  active
+  returned
+  cancelled
+  expired
+}
+
+model Rental {
+  id              String       @id @default(cuid())
+  requestId       String       @unique
+  userId          String?
+  user            User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  guestKey        String?
+  guestSex        String?
+  party           Json
+  status          RentalStatus
+  expiresAt       DateTime?
+  dueAt           DateTime?
+  createdAt       DateTime     @default(now())
+  durationMinutes Int
+  pickup          String
+  returnPlace     String
+  lines           RentalLine[]
+
+  @@index([userId, createdAt])
+  @@index([guestKey, createdAt])
+  @@index([status, expiresAt])
+}
+
+model RentalLine {
+  rentalId String
+  rental   Rental     @relation(fields: [rentalId], references: [id], onDelete: Cascade)
+  itemId   String
+  item     RentalItem @relation(fields: [itemId], references: [id])
+  name     String
+  quantity Int
+  primary  Boolean
+
+  @@id([rentalId, itemId])
 }

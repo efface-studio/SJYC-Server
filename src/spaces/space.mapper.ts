@@ -18,6 +18,8 @@ export function toReservation(r: ReservationRow & { space: Pick<SpaceRow, 'name'
     id: r.id,
     spaceId: r.spaceId,
     spaceName: r.space.name,
+    checkedInAt: r.checkedInAt?.toISOString() ?? null,
+    checkedOutAt: r.checkedOutAt?.toISOString() ?? null,
     userId: r.userId,
     applicantName: r.applicantName,
     phone: r.phone,

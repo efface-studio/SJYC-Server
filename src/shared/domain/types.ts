@@ -321,6 +321,8 @@ export interface TimeSlot {
 export type ReservationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 export interface SpaceReservation {
+  checkedInAt?: string | null;
+  checkedOutAt?: string | null;
   id: string;
   spaceId: string;
   spaceName: string;

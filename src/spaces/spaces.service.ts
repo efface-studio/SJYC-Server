@@ -30,7 +30,7 @@ export class SpacesService {
   async availability(id: string, date: string): Promise<TimeSlot[]> {
     await this.get(id);
     const taken = await this.prisma.spaceReservation.findMany({
-      where: { spaceId: id, date, status: { in: [...ACTIVE_RESERVATION] } },
+      where: { spaceId: id, date, checkedOutAt: null, status: { in: [...ACTIVE_RESERVATION] } },
       select: { startTime: true, endTime: true },
     });
     return buildSlots(date, taken);
@@ -56,6 +56,7 @@ export class SpacesService {
       const clash = await tx.spaceReservation.findFirst({
         where: {
           spaceId: id,
+          checkedOutAt: null,
           date: input.date,
           status: { in: [...ACTIVE_RESERVATION] },
           startTime: { lt: input.endTime },

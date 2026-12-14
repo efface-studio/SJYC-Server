@@ -182,6 +182,6 @@ export class AuthController {
     PhoneSignup,
     SignupSms,
   ],
-  exports: [SessionService],
+  exports: [SessionService, AuthService],
 })
 export class AuthModule {}

@@ -8,7 +8,7 @@ import { toInquiry } from '../content/content.mapper';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService, type Tx } from '../prisma/prisma.service';
 import { historyEntry, toApplication } from '../programs/program.mapper';
-import { lockProgram } from '../programs/programs.service';
+import { lockProgram, releaseSeat } from '../programs/programs.service';
 import type { ClubFormInput, SpaceFormInput } from '../shared/domain/schemas';
 import type {
   BulkResult,
@@ -121,7 +121,7 @@ export class AdminOpsService {
         });
         // 반려하면 자리가 다시 난다
         if (decision === 'rejected') {
-          await tx.program.update({ where: { id: a.programId }, data: { appliedCount: { decrement: 1 } } });
+          await releaseSeat(tx, a.programId);
         }
         await this.notifications.notify(
           {

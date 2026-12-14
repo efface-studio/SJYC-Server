@@ -40,6 +40,36 @@ export async function nextReceiptNo(tx: Tx): Promise<string> {
   return `SJYC-${year}-${String(row!.n).padStart(6, '0')}`;
 }
 
+/** 프로그램 행 잠금을 보유한 트랜잭션에서 취소된 한 자리를 접수 순서대로 배정한다. */
+export async function releaseSeat(tx: Tx, programId: string) {
+  const p = await tx.program.update({ where: { id: programId }, data: { appliedCount: { decrement: 1 } } });
+  if (p.status !== 'published' || p.recruitEndsAt < new Date() || p.appliedCount >= p.capacity) return;
+  const next = await tx.programWait.findFirst({
+    where: {
+      programId,
+      user: {
+        status: 'active',
+        applications: { none: { programId, status: { in: ['submitted', 'approved'] } } },
+      },
+    },
+    include: { user: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  if (!next) return;
+  await tx.programApplication.create({
+    data: {
+      programId,
+      userId: next.userId,
+      receiptNo: await nextReceiptNo(tx),
+      applicantName: next.user.name,
+      phone: next.user.phone ?? '',
+      note: '키오스크 대기 접수',
+      history: [{ ...historyEntry('submitted', 'applicant') }],
+    },
+  });
+  await tx.programWait.delete({ where: { id: next.id } });
+  await tx.program.update({ where: { id: programId }, data: { appliedCount: { increment: 1 } } });
+}
 @Injectable()
 export class ProgramsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -125,6 +155,7 @@ export class ProgramsService {
           include: { program: true },
         });
         await tx.program.update({ where: { id }, data: { appliedCount: { increment: 1 } } });
+        await tx.programWait.deleteMany({ where: { userId: user.id, programId: id } });
         return toApplication(a);
       });
     } catch (e) {
@@ -161,6 +192,27 @@ export class ProgramsService {
         include: { program: true },
       });
       return toApplication(updated);
+    });
+  }
+
+  async waiting(userId: string) {
+    const waits = await this.prisma.programWait.findMany({
+      where: { userId },
+      select: { id: true, program: { select: { title: true } } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return waits.map((row) => ({ id: row.id, title: row.program.title }));
+  }
+
+  async cancelWait(userId: string, id: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const wait = await tx.programWait.findFirst({ where: { id, userId }, select: { programId: true } });
+      if (!wait) throw NOT_FOUND();
+      await lockProgram(tx, wait.programId);
+      const result = await tx.programWait.deleteMany({ where: { id, userId } });
+      if (!result.count)
+        throw new AppException('CONFLICT', '대기 상태가 변경되었습니다. 신청 내역을 확인해 주세요.');
+      return { id };
     });
   }
 
@@ -205,7 +257,7 @@ export class ProgramsService {
         },
         include: { program: true },
       });
-      await tx.program.update({ where: { id: a.programId }, data: { appliedCount: { decrement: 1 } } });
+      await releaseSeat(tx, a.programId);
       return toApplication(updated);
     });
   }
