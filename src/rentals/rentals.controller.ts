@@ -37,7 +37,7 @@ export class RentalsController {
     @Param('id') id: string,
     @Body(new ZodPipe(itemSchema)) input: z.infer<typeof itemSchema>,
   ) {
-    return this.db.rentalItem.update({ where: { id }, data: input });
+    return this.rentals.updateItem(id, input);
   }
   @RequirePermission('space.manage') @Post('admin/rentals/:id/handover') handle(
     @Param('id') id: string,

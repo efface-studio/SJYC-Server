@@ -48,3 +48,4 @@ export const itemSchema = z.object({
   membersOnly: z.boolean(),
   selfService: z.boolean(),
 });
+export type ItemInput = z.infer<typeof itemSchema>;

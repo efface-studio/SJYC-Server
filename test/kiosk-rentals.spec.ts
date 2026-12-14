@@ -113,6 +113,10 @@ it('세 채널에서 같은 대여를 확인하고 마지막 재고와 재시도
   const admin = await createUser(t, { roles: ['admin'] });
   const staff = await loginAgent(t, admin.email);
   await staff
+    .put('/api/v1/admin/rentals/items/' + product.id)
+    .send({ ...product, stock: 0 })
+    .expect(409);
+  await staff
     .post('/api/v1/admin/rentals/' + id + '/handover')
     .send({ action: 'issue' })
     .expect(201);

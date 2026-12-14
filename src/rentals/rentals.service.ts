@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { Rental, RentalLine } from '@prisma/client';
 import { PrismaService, type Tx } from '../prisma/prisma.service';
 import { AppException } from '../common/app-exception';
-import type { LoanInput } from './rental-input';
+import type { LoanInput, ItemInput } from './rental-input';
 
 export type Owner = { userId: string } | { guestKey: string };
 const conflict = (message: string) => new AppException('CONFLICT', message);
@@ -32,6 +32,11 @@ async function used(db: Tx, ids: string[], now: Date) {
     _sum: { quantity: true },
   });
   return new Map(counts.map((c) => [c.itemId, c._sum.quantity ?? 0]));
+}
+async function lockStock(tx: Tx, ids: string[]) {
+  await tx.$queryRaw(
+    Prisma.sql`SELECT id FROM "RentalItem" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
+  );
 }
 @Injectable()
 export class RentalsService {
@@ -81,9 +86,7 @@ export class RentalsService {
       }
       const ids = [input.itemId, ...(input.linkedId ? [input.linkedId] : [])];
       if (new Set(ids).size !== ids.length) throw conflict('연계 물품을 확인해 주세요.');
-      await tx.$queryRaw(
-        Prisma.sql`SELECT id FROM "RentalItem" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
-      );
+      await lockStock(tx, ids);
       const now = new Date();
       if (input.replaceId) {
         const previous = await tx.rental.updateMany({
@@ -109,7 +112,7 @@ export class RentalsService {
           throw conflict(item.name + '의 대여 가능 수량이 부족합니다.');
         return { itemId: item.id, quantity, name: item.name, primary: item.id === primary.id };
       });
-      const immediate = primary.selfService;
+      const immediate = items.every((item) => item.selfService);
       return receipt(
         await tx.rental.create({
           data: {
@@ -138,18 +141,36 @@ export class RentalsService {
     if (!r.count) throw conflict('취소할 수 있는 대여 신청이 없습니다.');
     return { id };
   }
-  async handover(id: string, action: 'issue' | 'return') {
-    const row = await this.db.rental.findUnique({ where: { id } });
-    if (!row) throw new AppException('NOT_FOUND');
-    const now = new Date(),
-      issue = action === 'issue';
-    const r = await this.db.rental.updateMany({
-      where: { id, status: issue ? 'pending' : 'active', ...(issue ? { expiresAt: { gt: now } } : {}) },
-      data: issue
-        ? { status: 'active', dueAt: new Date(+now + row.durationMinutes * 60000), expiresAt: null }
-        : { status: 'returned' },
+  async updateItem(id: string, input: ItemInput) {
+    return this.db.$transaction(async (tx) => {
+      await lockStock(tx, [id]);
+      const counts = await used(tx, [id], new Date());
+      if (input.stock < (counts.get(id) ?? 0))
+        throw conflict('수령 대기 및 대여 중인 수량 이상으로 재고를 입력해 주세요.');
+      return tx.rentalItem.update({ where: { id }, data: input });
     });
-    if (!r.count) throw conflict('대여 상태가 변경되었습니다. 목록을 다시 확인해 주세요.');
-    return { id };
+  }
+  async handover(id: string, action: 'issue' | 'return') {
+    return this.db.$transaction(async (tx) => {
+      const row = await tx.rental.findUnique({
+        where: { id },
+        include: { lines: { select: { itemId: true } } },
+      });
+      if (!row) throw new AppException('NOT_FOUND');
+      await lockStock(
+        tx,
+        row.lines.map((line) => line.itemId),
+      );
+      const now = new Date();
+      const issue = action === 'issue';
+      const result = await tx.rental.updateMany({
+        where: { id, status: issue ? 'pending' : 'active', ...(issue ? { expiresAt: { gt: now } } : {}) },
+        data: issue
+          ? { status: 'active', dueAt: new Date(+now + row.durationMinutes * 60000), expiresAt: null }
+          : { status: 'returned' },
+      });
+      if (!result.count) throw conflict('대여 상태가 변경되었습니다. 목록을 다시 확인해 주세요.');
+      return { id };
+    });
   }
 }
