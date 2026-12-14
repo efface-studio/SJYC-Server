@@ -89,18 +89,45 @@ export class AuthService {
   }
 
   async verifyLogin(input: LoginInput, ip: string, audience?: LoginAudience) {
-    const email = input.email.toLowerCase();
-    const key = `login:${ip}:${email}`;
+    return this.verifyPassword({ email: input.email.toLowerCase() }, input.password, ip, audience);
+  }
+
+  async verifyKioskLogin(rawPhone: string, password: string, ip: string) {
+    const phone = rawPhone.replace(/-/g, '');
+    if (await this.limiter.exceeded('kiosk:login:ip:' + ip, 120, 900)) throw new AppException('RATE_LIMITED');
+    return this.verifyPassword({ phone }, password, ip, 'user');
+  }
+
+  private async verifyPassword(
+    identity: { email: string } | { phone: string },
+    password: string,
+    ip: string,
+    audience?: LoginAudience,
+  ) {
+    const key =
+      'email' in identity ? 'login:' + ip + ':' + identity.email : 'kiosk:login:' + hashToken(identity.phone);
     if (await this.limiter.exceeded(key, 10, 900)) {
       throw new AppException('RATE_LIMITED', '로그인 시도가 많습니다. 15분 뒤 다시 시도해 주세요.');
     }
-    const user = await this.prisma.user.findUnique({
-      where: { email },
-      include: { managedClubs: { select: { clubId: true } } },
-    });
-    const ok = await argon2.verify(user?.passwordHash ?? (await dummy()), input.password);
+    const include = { managedClubs: { select: { clubId: true } } };
+    const matches =
+      'email' in identity
+        ? [await this.prisma.user.findUnique({ where: identity, include })]
+        : await this.prisma.user.findMany({
+            where: {
+              phone: { in: [identity.phone, identity.phone.replace(/^(01.)(\d{3,4})(\d{4})$/, '$1-$2-$3')] },
+              status: { not: 'withdrawn' },
+            },
+            include,
+            take: 2,
+          });
+    const user = matches.length === 1 ? matches[0] : null;
+    const ok = await argon2.verify(user?.passwordHash ?? (await dummy()), password);
     if (!user || !user.passwordHash || !ok || user.status === 'withdrawn') {
-      throw new AppException('VALIDATION', BAD_LOGIN);
+      throw new AppException(
+        'VALIDATION',
+        'email' in identity ? BAD_LOGIN : '전화번호 또는 비밀번호를 확인해 주세요.',
+      );
     }
     if (user.status === 'suspended') {
       throw new AppException('FORBIDDEN', '이용이 제한된 계정입니다. 센터에 문의해 주세요.');

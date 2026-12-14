@@ -1,3 +1,4 @@
+import { KioskModule } from './kiosk/kiosk.controller';
 import { UpdatesModule } from './updates/updates.controller';
 import { OperationsModule } from './operations/operations.controller';
 import { Module } from '@nestjs/common';
@@ -31,6 +32,7 @@ import { RedisModule } from './redis/redis.service';
     NotificationsModule,
     HealthModule,
     UpdatesModule,
+    KioskModule,
     AuthModule,
     MeModule,
     ProgramsModule,

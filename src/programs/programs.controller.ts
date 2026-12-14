@@ -57,6 +57,16 @@ export class ProgramsController {
     return this.programs.editApplication(me.id, id, input);
   }
 
+  @Get('me/program-waits')
+  waiting(@CurrentUser() me: UserRow) {
+    return this.programs.waiting(me.id);
+  }
+
+  @Post('me/program-waits/:id/cancel')
+  cancelWait(@CurrentUser() me: UserRow, @Param('id') id: string) {
+    return this.programs.cancelWait(me.id, id);
+  }
+
   @Get('me/applications')
   mine(@CurrentUser() me: UserRow) {
     return this.programs.mine(me.id);
