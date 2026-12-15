@@ -431,6 +431,8 @@ export interface AuditEvent {
     | 'club_application'
     | 'space'
     | 'reservation'
+    | 'rental'
+    | 'rental_item'
     | 'inquiry'
     | 'faq'
     | 'policy'

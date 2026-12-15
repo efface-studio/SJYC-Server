@@ -90,6 +90,10 @@ it('세 채널에서 같은 대여를 확인하고 마지막 재고와 재시도
   ]);
   expect([a.status, b.status]).toEqual([201, 201]);
   expect(a.body.data.id).toBe(b.body.data.id);
+  expect(a.body.data).not.toHaveProperty('userId');
+  expect(b.body.data).not.toHaveProperty('guestKey');
+  expect(b.body.data).not.toHaveProperty('requestId');
+  expect(b.body.data.lines[0]).not.toHaveProperty('rentalId');
   const mine = await station
     .post(desk + 'mine')
     .set('Authorization', token)
@@ -112,14 +116,26 @@ it('세 채널에서 같은 대여를 확인하고 마지막 재고와 재시도
     .expect(403);
   const admin = await createUser(t, { roles: ['admin'] });
   const staff = await loginAgent(t, admin.email);
+  const path = '/api/v1/admin/rentals';
+  await web.get(path + '?view=current').expect(403);
+  await staff.get(path + '?view=invalid').expect(400);
+  const currentLoans = await staff.get(path + '?view=current').expect(200);
+  expect(currentLoans.body.data.items).toEqual([]);
+  expect(currentLoans.body.data.loans).toContainEqual(expect.objectContaining({ id, status: 'pending' }));
+  const inventory = await staff.get(path + '?view=inventory').expect(200);
+  expect(inventory.body.data.loans).toEqual([]);
+  expect(inventory.body.data.items).toContainEqual(expect.objectContaining({ id: product.id, available: 0 }));
+  const combined = await staff.get(path).expect(200);
+  expect(combined.body.data.items).toEqual(inventory.body.data.items);
+  expect(combined.body.data.loans).toContainEqual(expect.objectContaining({ id }));
   await staff
     .put('/api/v1/admin/rentals/items/' + product.id)
     .send({ ...product, stock: 0 })
     .expect(409);
-  await staff
-    .post('/api/v1/admin/rentals/' + id + '/handover')
-    .send({ action: 'issue' })
-    .expect(201);
+  const issues = await Promise.all(
+    [1, 2].map(() => staff.post('/api/v1/admin/rentals/' + id + '/handover').send({ action: 'issue' })),
+  );
+  expect(issues.map((r) => r.status).sort()).toEqual([201, 409]);
   await web.post('/api/v1/me/rentals/' + id + '/cancel').expect(409);
   await staff
     .post('/api/v1/admin/rentals/' + id + '/handover')
@@ -127,6 +143,32 @@ it('세 채널에서 같은 대여를 확인하고 마지막 재고와 재시도
     .expect(201);
   const items = await web.get('/api/v1/rentals/items').expect(200);
   expect(items.body.data.find((i: { id: string }) => i.id === product.id).available).toBe(1);
+  const history = await staff.get(path + '?view=history').expect(200);
+  expect(history.body.data.items).toEqual([]);
+  expect(history.body.data.loans).toContainEqual(expect.objectContaining({ id, status: 'returned' }));
+  expect((await staff.get(path + '?view=current')).body.data.loans).not.toContainEqual(
+    expect.objectContaining({ id }),
+  );
+  const events = await t.prisma.auditEvent.findMany({
+    where: { targetId: id, targetType: 'rental' },
+    orderBy: { action: 'asc' },
+  });
+  expect(events.map((e) => e.action)).toEqual(['rental.issue', 'rental.return']);
+  expect(events.every((e) => e.actorId === admin.id)).toBe(true);
+  expect(await t.prisma.auditEvent.count({ where: { targetId: product.id } })).toBe(0);
+  const created = await staff
+    .post('/api/v1/admin/rentals/items')
+    .send({ ...product, name: '새 검증 물품' })
+    .expect(201);
+  await staff
+    .put('/api/v1/admin/rentals/items/' + created.body.data.id)
+    .send({ ...product, stock: 2 })
+    .expect(200);
+  expect(
+    await t.prisma.auditEvent.count({
+      where: { targetId: created.body.data.id, targetType: 'rental_item', actorId: admin.id },
+    }),
+  ).toBe(2);
 });
 it('비회원 대여는 본인 정보로만 찾고 미수령 신청은 재고를 돌려준다', async () => {
   const station = await terminal();
