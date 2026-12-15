@@ -2,7 +2,7 @@ import { DeveloperConsole } from './developer-console';
 import { Body, Controller, Get, Module, Put } from '@nestjs/common';
 import type { User } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
-import { CurrentUser, Public, RequirePermission } from '../common/auth';
+import { AnonymousRead, CurrentUser, Public, RequirePermission } from '../common/auth';
 import { AppException } from '../common/app-exception';
 import { ZodPipe } from '../common/zod.pipe';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,21 +22,38 @@ export class OperationsController {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
   ) {}
+
+  private reading?: Promise<SettingsRecord>;
+
   @Public()
+  @AnonymousRead()
   @Get('site/settings')
-  async settings(): Promise<SettingsRecord> {
-    const row = await this.prisma.siteSettings.findUnique({ where: { id: 'site' } });
+  settings(): Promise<SettingsRecord> {
+    // 동시에 진행 중인 공개 설정 조회만 공유한다. 완료된 응답은 캐시하지 않는다.
+    if (this.reading) return this.reading;
+    const request = this.readSettings().finally(() => {
+      if (this.reading === request) this.reading = undefined;
+    });
+    this.reading = request;
+    return request;
+  }
+
+  private async readSettings(): Promise<SettingsRecord> {
+    const row = await this.prisma.siteSettings.findUnique({
+      where: { id: 'site' },
+      select: { version: true, values: true },
+    });
     return row
       ? { version: row.version, values: settingsSchema.parse(row.values) }
       : { version: 0, values: {} };
   }
   @RequirePermission('site.manage')
   @Put('admin/site-settings')
-  update(
+  async update(
     @CurrentUser() actor: User,
     @Body(new ZodPipe(settingsWriteSchema)) input: SettingsRecord,
   ): Promise<SettingsRecord> {
-    return this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async (tx) => {
       const { version, values } = input;
       const next = { version: version + 1, values };
       const change =
@@ -57,6 +74,8 @@ export class OperationsController {
       );
       return next;
     });
+    this.reading = undefined;
+    return saved;
   }
   @RequirePermission('site.manage')
   @Get('admin/login-contact')
