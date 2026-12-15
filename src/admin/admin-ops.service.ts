@@ -177,11 +177,12 @@ export class AdminOpsService {
   }
 
   async reservations(
-    q: AdminListQuery & { spaceId?: string; date?: string },
+    q: AdminListQuery & { id?: string; spaceId?: string; date?: string },
   ): Promise<Page<SpaceReservation>> {
     const status = statusIn(q.status, ['pending', 'approved', 'rejected', 'cancelled'] as const);
     const text = q.q?.trim();
     const where: Prisma.SpaceReservationWhereInput = {
+      ...(q.id ? { id: q.id } : {}),
       ...(status ? { status } : {}),
       ...(q.spaceId ? { spaceId: q.spaceId } : {}),
       ...(q.date ? { date: q.date } : {}),
@@ -195,13 +196,19 @@ export class AdminOpsService {
           }
         : {}),
     };
+    const include = { space: { select: { name: true } } } as const;
+    if (q.id) {
+      // 상세 조회는 ID가 유일하므로 정렬이나 별도의 COUNT 쿼리가 필요하지 않다.
+      const row = await this.prisma.spaceReservation.findFirst({ where, include });
+      return toPage(row && q.page === 1 ? [toReservation(row)] : [], row ? 1 : 0, q.page, q.pageSize);
+    }
     const orderBy =
       q.sort === 'title' ? { space: { name: 'asc' as const } } : orderOf(q.sort, 'createdAt', 'createdAt');
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.spaceReservation.findMany({
         where,
         orderBy,
-        include: { space: true },
+        include,
         ...pageArgs(q.page, q.pageSize),
       }),
       this.prisma.spaceReservation.count({ where }),

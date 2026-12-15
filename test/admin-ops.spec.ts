@@ -94,6 +94,18 @@ describe('공간 예약 처리', () => {
 
     const listed = await agent.get(`/api/v1/admin/reservations?spaceId=${s.id}&date=${date}`).expect(200);
     expect(listed.body.data.total).toBe(1);
+    const url = '/api/v1/admin/reservations';
+    const id = r.body.data.id;
+    await user.agent.get(url).query({ id }).expect(403);
+    await agent.get(url).query({ id: '' }).expect(400);
+    const exact = await agent.get(url).query({ id, spaceId: s.id, date, pageSize: 50 }).expect(200);
+    expect(exact.body.data).toMatchObject({ total: 1, items: [{ id, spaceName: s.name }] });
+    const more = await agent.get(url).query({ id, page: 2 }).expect(200);
+    expect(more.body.data).toMatchObject({ total: 1, items: [] });
+    for (const filter of [{ id: 'missing' }, { id, status: 'pending' }, { id, spaceId: 'other' }]) {
+      const none = await agent.get(url).query(filter).expect(200);
+      expect(none.body.data).toMatchObject({ total: 0, items: [] });
+    }
     const off = await agent
       .put(`/api/v1/admin/spaces/${s.id}`)
       .send({ description: '점검 중', capacity: 10, reservable: false })

@@ -24,6 +24,7 @@ const bulkDecisionBody = decisionBody.extend({ ids: z.array(id).min(1).max(100) 
 const clubApplicationQuery = adminListQuery.extend({ clubId: id.optional() });
 const applicationQuery = adminListQuery.extend({ programId: id.optional() });
 const reservationQuery = adminListQuery.extend({
+  id: id.optional(),
   spaceId: id.optional(),
   date: z
     .string()
