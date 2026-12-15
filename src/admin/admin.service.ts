@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma, Role, User as UserRow, UserStatus } from '@prisma/client';
 import { AuditService, toAuditEvent } from '../audit/audit.service';
+import type { AuthUser } from '../auth/session.service';
 import { AppException } from '../common/app-exception';
 import { pageArgs, toPage } from '../common/pagination';
-import { toNotice } from '../content/content.mapper';
 import { PrismaService } from '../prisma/prisma.service';
-import { toApplication, toProgram } from '../programs/program.mapper';
-import { assignableRoles, canManageUser, ROLE_LABEL } from '../shared/domain/permissions';
+import { assignableRoles, can, canManageUser, ROLE_LABEL } from '../shared/domain/permissions';
 import type { AuditEvent, DashboardSummary, Page, User } from '../shared/domain/types';
 import { toUser } from '../users/user.mapper';
 import { type AdminListQuery, orderOf, statusIn } from './admin-query';
@@ -27,11 +26,11 @@ export class AdminService {
     private readonly audit: AuditService,
   ) {}
 
-  async dashboard(periodDays: number): Promise<DashboardSummary> {
-    const since = new Date(Date.now() - periodDays * DAY);
+  async dashboard(user: AuthUser, periodDays: number): Promise<DashboardSummary> {
     const now = new Date();
+    const since = new Date(now.getTime() - periodDays * DAY);
     const [
-      published,
+      programsOpen,
       submitted,
       inPeriod,
       clubPending,
@@ -41,7 +40,15 @@ export class AdminService {
       apps,
       notices,
     ] = await this.prisma.$transaction([
-      this.prisma.program.findMany({ where: { status: 'published' } }),
+      // computeRecruitStatus와 동일하게 시작·종료 시각을 포함하고 잔여 좌석이 있는 경우만 센다.
+      this.prisma.program.count({
+        where: {
+          status: 'published',
+          recruitStartsAt: { lte: now },
+          recruitEndsAt: { gte: now },
+          appliedCount: { lt: this.prisma.program.fields.capacity },
+        },
+      }),
       this.prisma.programApplication.count({ where: { status: 'submitted' } }),
       this.prisma.programApplication.count({ where: { createdAt: { gte: since } } }),
       this.prisma.clubApplication.count({ where: { status: 'pending' } }),
@@ -50,22 +57,36 @@ export class AdminService {
       this.prisma.notice.count({ where: { status: 'published' } }),
       this.prisma.programApplication.findMany({
         orderBy: { createdAt: 'desc' },
-        take: 5,
-        include: { program: true },
+        take: can(user, 'application.decide') ? 5 : 0,
+        select: {
+          id: true,
+          applicantName: true,
+          status: true,
+          createdAt: true,
+          program: { select: { title: true } },
+        },
       }),
-      this.prisma.notice.findMany({ orderBy: { updatedAt: 'desc' }, take: 5 }),
+      this.prisma.notice.findMany({
+        orderBy: { updatedAt: 'desc' },
+        take: can(user, 'notice.write') ? 5 : 0,
+        select: { id: true, title: true, status: true, updatedAt: true },
+      }),
     ]);
     return {
       generatedAt: now.toISOString(),
-      programsOpen: published.filter((p) => toProgram(p, now).recruitStatus === 'open').length,
+      programsOpen,
       applicationsSubmitted: submitted,
       applicationsInPeriod: inPeriod,
       clubApplicationsPending: clubPending,
       reservationsPending: reservPending,
       inquiriesOpen: inqOpen,
       noticesPublished,
-      recentApplications: apps.map(toApplication),
-      recentNotices: notices.map(toNotice),
+      recentApplications: apps.map(({ program, createdAt, ...row }) => ({
+        ...row,
+        programTitle: program.title,
+        createdAt: createdAt.toISOString(),
+      })),
+      recentNotices: notices.map(({ updatedAt, ...row }) => ({ ...row, updatedAt: updatedAt.toISOString() })),
     };
   }
 

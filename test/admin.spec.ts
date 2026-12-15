@@ -1,5 +1,5 @@
 import { clearRateLimits, createTestApp, type TestContext } from './app';
-import { createUser, loginAgent, signedIn } from './fixtures';
+import { createProgram, createUser, loginAgent, signedIn } from './fixtures';
 
 let t: TestContext;
 beforeAll(async () => {
@@ -11,6 +11,47 @@ afterAll(async () => {
 beforeEach(() => clearRateLimits(t));
 
 describe('관리자 접근', () => {
+  it('요약에서는 실제 모집 중인 프로그램만 세고, 연락처·신청서·공지 본문을 제외한다', async () => {
+    const { agent } = await signedIn(t, ['staff']);
+    const target = '/api/v1/admin/dashboard';
+    const before = await agent.get(target).expect(200);
+    const program = await createProgram(t);
+    const full = await createProgram(t, { capacity: 1 });
+    await t.prisma.program.update({ where: { id: full.id }, data: { appliedCount: 1 } });
+    await createProgram(t, { status: 'draft' });
+    await createProgram(t, { recruitStartsInDays: 2 });
+    await createProgram(t, { recruitStartsInDays: -4, recruitEndsInDays: -1 });
+    const member = await createUser(t);
+    const submitted = await t.prisma.programApplication.create({
+      data: {
+        receiptNo: `summary-${program.id}`,
+        userId: member.id,
+        programId: program.id,
+        applicantName: member.name,
+        phone: '010-0000-0000',
+        note: '신청 내용',
+      },
+    });
+    const notice = await t.prisma.notice.create({
+      data: { title: '요약에 보이는 공지', category: 'center', body: '공지 본문' },
+    });
+    const { body } = await agent.get(target).expect(200);
+    expect(body.data.programsOpen).toBe(before.body.data.programsOpen + 1);
+    expect(body.data.recentApplications).toContainEqual({
+      id: submitted.id,
+      programTitle: program.title,
+      applicantName: member.name,
+      status: 'submitted',
+      createdAt: submitted.createdAt.toISOString(),
+    });
+    expect(body.data.recentNotices).toContainEqual({
+      id: notice.id,
+      title: notice.title,
+      status: 'draft',
+      updatedAt: notice.updatedAt.toISOString(),
+    });
+  });
+
   it('일반 회원은 403, 직원은 대시보드·회원 조회만, 감사 로그는 최고 관리자부터', async () => {
     const member = await signedIn(t);
     await member.agent.get('/api/v1/admin/dashboard').expect(403);

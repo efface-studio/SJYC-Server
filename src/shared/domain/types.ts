@@ -451,8 +451,11 @@ export interface DashboardSummary {
   reservationsPending: number;
   inquiriesOpen: number;
   noticesPublished: number;
-  recentApplications: ProgramApplication[];
-  recentNotices: Notice[];
+  recentApplications: Pick<
+    ProgramApplication,
+    'id' | 'applicantName' | 'programTitle' | 'status' | 'createdAt'
+  >[];
+  recentNotices: Pick<Notice, 'id' | 'title' | 'status' | 'updatedAt'>[];
 }
 
 export interface BulkResult {
