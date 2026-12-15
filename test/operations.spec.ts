@@ -1,4 +1,10 @@
 import { RateLimitService } from '../src/common/rate-limit';
+import { quietHealth } from '../src/common/logger';
+import { SessionService } from '../src/auth/session.service';
+import { OperationsController } from '../src/operations/operations.controller';
+import { AuditService } from '../src/audit/audit.service';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { vi } from 'vitest';
 import { createTestApp, type TestContext } from './app';
 import { signedIn } from './fixtures';
 let t: TestContext;
@@ -8,6 +14,53 @@ beforeAll(async () => {
 afterAll(async () => {
   await t.app.close();
 });
+it('성공한 짧은 상태 확인만 제외하고 1초 이상 지연·측정 오류·실패는 기록한다', () => {
+  const route = '/api/v1/health';
+  expect(quietHealth(route, 200, 999)).toBe(true);
+  for (const elapsed of [1000, -1, NaN]) expect(quietHealth(route, 200, elapsed)).toBe(false);
+  expect(quietHealth(route, 503, 10)).toBe(false);
+  expect(quietHealth('/api/v1/admin/health', 200, 10)).toBe(false);
+});
+
+it('동시에 들어온 설정 요청을 하나로 합치고 완료 또는 실패 후에는 다시 읽는다', async () => {
+  // Prisma의 동적 모델 프록시를 가로채는 테스트이므로 앱이 사용하는 클라이언트와 분리한다.
+  const db = new PrismaService();
+  const controller = new OperationsController(db, new AuditService(db));
+  const reads = vi.spyOn(db.siteSettings, 'findUnique');
+  try {
+    const records = await Promise.all(Array.from({ length: 24 }, () => controller.settings()));
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(records.every((record) => record.version === records[0]!.version)).toBe(true);
+    reads.mockImplementationOnce(() => {
+      throw new Error('일시적 읽기 실패');
+    });
+    await expect(controller.settings()).rejects.toThrow('일시적 읽기 실패');
+    expect(await controller.settings()).toEqual(records[0]);
+    expect(reads).toHaveBeenCalledTimes(3);
+  } finally {
+    reads.mockRestore();
+    await db.$disconnect();
+  }
+});
+
+it('공개 설정·대여 물품·헬스체크에서만 회원 조회를 생략하고 개인 대여에는 세션을 확인한다', async () => {
+  const { agent } = await signedIn(t);
+  const resolve = vi.spyOn(t.app.get(SessionService), 'resolve');
+  try {
+    for (const path of ['site/settings', 'rentals/items', 'health?check=1']) {
+      const res = await agent.get('/api/v1/' + path).expect(200);
+      expect(res.headers['cache-control']).toContain('no-store');
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    await agent.get('/api/v1/me/rentals').expect(200);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await agent.get('/api/v1/admin/rentals').expect(403);
+    await t.http.get('/api/v1/me/rentals').expect(401);
+  } finally {
+    resolve.mockRestore();
+  }
+});
+
 it('사이트 설정 저장은 관리자 권한과 버전이 맞을 때만 성공하고 감사 기록을 남긴다', async () => {
   const initial = await t.http.get('/api/v1/site/settings').expect(200);
   const version = initial.body.data.version;

@@ -1,14 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { Rental, RentalLine } from '@prisma/client';
+import type { User } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
 import { PrismaService, type Tx } from '../prisma/prisma.service';
 import { AppException } from '../common/app-exception';
 import type { LoanInput, ItemInput } from './rental-input';
 
 export type Owner = { userId: string } | { guestKey: string };
 const conflict = (message: string) => new AppException('CONFLICT', message);
-const withLines = { lines: { orderBy: { primary: 'desc' as const } } };
-function receipt(row: Rental & { lines: RentalLine[] }) {
+type Operator = Pick<User, 'id' | 'name'>;
+const receiptFields = {
+  id: true,
+  status: true,
+  createdAt: true,
+  expiresAt: true,
+  dueAt: true,
+  pickup: true,
+  returnPlace: true,
+  party: true,
+  lines: {
+    select: { itemId: true, name: true, quantity: true, primary: true },
+    orderBy: { primary: 'desc' },
+  },
+} satisfies Prisma.RentalSelect;
+function receipt(row: Prisma.RentalGetPayload<{ select: typeof receiptFields }>) {
   const { id, status, createdAt, expiresAt, dueAt, pickup, returnPlace, lines, party } = row;
   return {
     id,
@@ -19,10 +34,11 @@ function receipt(row: Rental & { lines: RentalLine[] }) {
     pickup,
     returnPlace,
     party,
-    lines: lines.map(({ itemId, name, quantity, primary }) => ({ itemId, name, quantity, primary })),
+    lines,
   };
 }
 async function used(db: Tx, ids: string[], now: Date) {
+  if (ids.length === 0) return new Map<string, number>();
   const counts = await db.rentalLine.groupBy({
     by: ['itemId'],
     where: {
@@ -40,7 +56,10 @@ async function lockStock(tx: Tx, ids: string[]) {
 }
 @Injectable()
 export class RentalsService {
-  constructor(private readonly db: PrismaService) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
   async catalog(admin = false) {
     const items = await this.db.rentalItem.findMany({
       where: admin ? {} : { published: true },
@@ -53,22 +72,26 @@ export class RentalsService {
     );
     return items.map((i) => ({ ...i, available: Math.max(0, i.stock - (counts.get(i.id) ?? 0)) }));
   }
-  async list(owner?: Owner) {
+  async list(owner?: Owner, view: 'current' | 'history' | 'all' = 'all') {
     const live: Prisma.RentalWhereInput = {
       OR: [{ status: 'active' }, { status: 'pending', expiresAt: { gt: new Date() } }],
     };
     const [active, history] = await Promise.all([
-      this.db.rental.findMany({
-        where: { ...owner, ...live },
-        include: withLines,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.db.rental.findMany({
-        where: { ...owner, NOT: live },
-        include: withLines,
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-      }),
+      view === 'history'
+        ? []
+        : this.db.rental.findMany({
+            where: { ...owner, ...live },
+            select: receiptFields,
+            orderBy: { createdAt: 'desc' },
+          }),
+      view === 'current'
+        ? []
+        : this.db.rental.findMany({
+            where: { ...owner, NOT: live },
+            select: receiptFields,
+            orderBy: { createdAt: 'desc' },
+            take: 100,
+          }),
     ]);
     return [...new Map([...active, ...history].map((row) => [row.id, receipt(row)])).values()];
   }
@@ -77,7 +100,7 @@ export class RentalsService {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${input.requestId}))::text`;
       const existing = await tx.rental.findUnique({
         where: { requestId: input.requestId },
-        include: withLines,
+        select: { ...receiptFields, userId: true, guestKey: true },
       });
       if (existing) {
         if (!('userId' in owner ? existing.userId === owner.userId : existing.guestKey === owner.guestKey))
@@ -128,7 +151,7 @@ export class RentalsService {
             expiresAt: immediate ? null : new Date(+now + primary.pickupMinutes * 60000),
             lines: { create: lines },
           },
-          include: withLines,
+          select: receiptFields,
         }),
       );
     });
@@ -141,20 +164,47 @@ export class RentalsService {
     if (!r.count) throw conflict('취소할 수 있는 대여 신청이 없습니다.');
     return { id };
   }
-  async updateItem(id: string, input: ItemInput) {
+  async createItem(actor: Operator, input: ItemInput) {
+    return this.db.$transaction(async (tx) => {
+      const item = await tx.rentalItem.create({ data: input });
+      await this.audit.record(
+        actor,
+        {
+          action: 'rental.item.create',
+          targetType: 'rental_item',
+          targetId: item.id,
+          summary: '대여 물품 등록',
+        },
+        tx,
+      );
+      return item;
+    });
+  }
+  async updateItem(actor: Operator, id: string, input: ItemInput) {
     return this.db.$transaction(async (tx) => {
       await lockStock(tx, [id]);
       const counts = await used(tx, [id], new Date());
       if (input.stock < (counts.get(id) ?? 0))
         throw conflict('수령 대기 및 대여 중인 수량 이상으로 재고를 입력해 주세요.');
-      return tx.rentalItem.update({ where: { id }, data: input });
+      const item = await tx.rentalItem.update({ where: { id }, data: input });
+      await this.audit.record(
+        actor,
+        {
+          action: 'rental.item.update',
+          targetType: 'rental_item',
+          targetId: id,
+          summary: '대여 물품 정보 변경',
+        },
+        tx,
+      );
+      return item;
     });
   }
-  async handover(id: string, action: 'issue' | 'return') {
+  async handover(actor: Operator, id: string, action: 'issue' | 'return') {
     return this.db.$transaction(async (tx) => {
       const row = await tx.rental.findUnique({
         where: { id },
-        include: { lines: { select: { itemId: true } } },
+        select: { durationMinutes: true, lines: { select: { itemId: true } } },
       });
       if (!row) throw new AppException('NOT_FOUND');
       await lockStock(
@@ -170,6 +220,16 @@ export class RentalsService {
           : { status: 'returned' },
       });
       if (!result.count) throw conflict('대여 상태가 변경되었습니다. 목록을 다시 확인해 주세요.');
+      await this.audit.record(
+        actor,
+        {
+          action: 'rental.' + action,
+          targetType: 'rental',
+          targetId: id,
+          summary: issue ? '대여 물품 수령 확인' : '대여 물품 반납 확인',
+        },
+        tx,
+      );
       return { id };
     });
   }

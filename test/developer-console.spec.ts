@@ -74,6 +74,22 @@ it('직원 역할의 사용·수정·해제, 세션 종료와 감사 이력을 �
   await act({ command: 'assign-role', id: staff.user.id, values: { roleId: role } }).expect(201);
   const me = await staff.agent.get('/api/v1/auth/session').expect(200);
   expect(me.body.data.user.permissionScope).toEqual(['admin.access', 'member.read']);
+  await t.prisma.notice.create({ data: { title: '비공개 공지', category: 'center', body: '내부 초안' } });
+  const p = await createProgram(t);
+  await t.prisma.programApplication.create({
+    data: {
+      userId: staff.user.id,
+      programId: p.id,
+      receiptNo: `private-${p.id}`,
+      applicantName: '확인 회원',
+      phone: '010-0000-0000',
+      note: '열람 범위 검증',
+    },
+  });
+  const dashboard = await staff.agent.get('/api/v1/admin/dashboard').expect(200);
+  expect(dashboard.body.data.recentApplications).toEqual([]);
+  expect(dashboard.body.data.recentNotices).toEqual([]);
+  await staff.agent.get('/api/v1/admin/rentals').expect(403);
   await staff.agent.get('/api/v1/admin/inquiries').expect(403);
   await act({ command: 'delete-role', id: role, version: 1 }).expect(409);
   await act({ command: 'assign-role', id: staff.user.id, version: 1, values: { roleId: '' } }).expect(201);

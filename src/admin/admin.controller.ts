@@ -2,6 +2,7 @@ import { Body, Controller, Get, Module, Param, Patch, Post, Header, Query } from
 import type { User as UserRow } from '@prisma/client';
 import { z } from 'zod';
 import { AuthModule } from '../auth/auth.controller';
+import type { AuthUser } from '../auth/session.service';
 import { CurrentUser, RequirePermission } from '../common/auth';
 import { ZodPipe } from '../common/zod.pipe';
 import { AdminContentController } from './admin-content.controller';
@@ -40,8 +41,11 @@ export class AdminController {
 
   @RequirePermission('admin.access')
   @Get('dashboard')
-  dashboard(@Query(new ZodPipe(dashboardQuery)) q: z.infer<typeof dashboardQuery>) {
-    return this.admin.dashboard(q.periodDays);
+  dashboard(
+    @CurrentUser() user: AuthUser,
+    @Query(new ZodPipe(dashboardQuery)) q: z.infer<typeof dashboardQuery>,
+  ) {
+    return this.admin.dashboard(user, q.periodDays);
   }
 
   @RequirePermission('member.read')

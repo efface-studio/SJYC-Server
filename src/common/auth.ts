@@ -25,10 +25,14 @@ export const OpenActivity = (activity: Activity) => SetMetadata('center:activity
 const REMEMBER_DEVICE = 'auth:remember-device';
 export const RememberDevice = () => SetMetadata(REMEMBER_DEVICE, true);
 const PUBLIC = 'auth:public';
+const ANONYMOUS_READ = 'auth:anonymous-read';
 const PERMISSION = 'auth:permission';
 
 /** 로그인 없이 접근 가능 (세션이 있으면 req.user 는 채운다) */
 export const Public = () => SetMetadata(PUBLIC, true);
+
+/** 세션이나 사용자별 데이터가 전혀 필요 없는 공개 GET 전용. */
+export const AnonymousRead = () => SetMetadata(ANONYMOUS_READ, true);
 
 /** 이 권한이 있어야 한다 — 서버가 요청마다 판단한다 (화면 메뉴 숨김은 보안 경계가 아니다) */
 export const RequirePermission = (permission: Permission) => SetMetadata(PERMISSION, permission);
@@ -50,12 +54,20 @@ export class AuthGuard implements CanActivate {
     if (ctx.getType() !== 'http') return true;
     const targets = [ctx.getHandler(), ctx.getClass()];
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
+    const permission = this.reflector.getAllAndOverride<Permission | undefined>(PERMISSION, targets);
+    const activity = this.reflector.get<Activity>('center:activity', ctx.getHandler());
+    const isPublic = !permission && !activity && this.reflector.getAllAndOverride<boolean>(PUBLIC, targets);
+    if (
+      isPublic &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      this.reflector.get<boolean>(ANONYMOUS_READ, ctx.getHandler())
+    )
+      return true;
     const token = req.cookies?.[SESSION_COOKIE] as string | undefined;
     if (token) {
       const remember = this.reflector.get<boolean>(REMEMBER_DEVICE, ctx.getHandler()) === true;
       const s = await this.sessions.resolve(token, remember);
       if (s) {
-        const permission = this.reflector.getAllAndOverride<Permission | undefined>(PERMISSION, targets);
         const path: string = typeof req.route?.path === 'string' ? req.route.path : req.path;
         const sessionCheck = path.endsWith('/auth/session') || path.endsWith('/auth/session/remember');
         const adminSurface =
@@ -78,11 +90,9 @@ export class AuthGuard implements CanActivate {
       }
     }
 
-    if (this.reflector.getAllAndOverride<boolean>(PUBLIC, targets)) return true;
+    if (isPublic) return true;
     if (!req.user) throw new AppException('UNAUTHENTICATED');
-    const permission = this.reflector.getAllAndOverride<Permission | undefined>(PERMISSION, targets);
     if (permission && !can(req.user, permission)) throw new AppException('FORBIDDEN');
-    const activity = this.reflector.get<Activity>('center:activity', ctx.getHandler());
     if (activity) await checkActivity(this.db, activity);
     return true;
   }

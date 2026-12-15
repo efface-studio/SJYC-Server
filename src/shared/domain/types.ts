@@ -431,6 +431,8 @@ export interface AuditEvent {
     | 'club_application'
     | 'space'
     | 'reservation'
+    | 'rental'
+    | 'rental_item'
     | 'inquiry'
     | 'faq'
     | 'policy'
@@ -449,8 +451,11 @@ export interface DashboardSummary {
   reservationsPending: number;
   inquiriesOpen: number;
   noticesPublished: number;
-  recentApplications: ProgramApplication[];
-  recentNotices: Notice[];
+  recentApplications: Pick<
+    ProgramApplication,
+    'id' | 'applicantName' | 'programTitle' | 'status' | 'createdAt'
+  >[];
+  recentNotices: Pick<Notice, 'id' | 'title' | 'status' | 'updatedAt'>[];
 }
 
 export interface BulkResult {
