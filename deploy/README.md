@@ -50,6 +50,20 @@ curl -i https://sjyc.efface.dev/api/v1/auth/session
 4. 주 커넥터의 설정에 새 슬롯을 반영하고 보조 커넥터가 서비스하는 동안 주 커넥터를 재연결한다. 웹과 API의 외부 응답을 계속 점검한다.
 5. 주 커넥터가 준비되면 보조 커넥터를 해제하고 외부 응답을 다시 확인한 뒤 `active-api-slot`을 갱신한다. 직전 API는 복구용으로 계속 실행한다.
 
+## 공개 조회의 간헐적인 502 대응
+
+`public-read`는 운영 웹과 API 프로세스를 교체하지 않고 공개 조회의 게이트웨이 오류를 완화하는 Cloudflare Worker다. 로그인이나 신청 등 상태를 바꾸는 요청은 반복하지 않는다. 경로가 정확히 일치하는 익명 GET만 첫 요청을 포함해 최대 4회 시도하며, 첫 요청 후 2.5초가 지나면 새 시도를 시작하지 않는다. 원본 요청 ID, `Retry-After`, `Set-Cookie`가 있는 응답은 그대로 전달한다. 실패가 계속되면 실제 오류를 반환한다.
+
+저장소 루트에서 운영 계정과 기존 Worker 경로의 충돌 여부를 확인하고, 상태 조회부터 적용해 공개 응답과 터널의 원본 요청 수를 대조한다.
+
+```sh
+pnpm test test/public-read.spec.ts
+wrangler deploy --config deploy/public-read/wrangler.json --dry-run
+wrangler deploy --config deploy/public-read/wrangler.json --routes 'https://sjyc.efface.dev/api/v1/health*'
+```
+
+상태 조회에서 복구 효과와 기존 응답 형식을 확인한 뒤 `wrangler deploy --config deploy/public-read/wrangler.json`으로 프로그램, 공간, 공지사항, 사이트 설정까지 적용한다. 문제가 생기면 해당 Worker의 경로만 해제하고 원래 터널이 직접 응답하는지 확인한다. 기존의 다른 Worker와 DNS는 유지한다. 외부 응답이 정상화되어도 각 터널 연결의 원본 버전과 API 대상이 일치하는지 별도로 확인한다.
+
 ## Mac 화면 꺼짐과 잠자기
 
 `dev.efface.sjyc.awake`는 로그인 시 `/usr/bin/caffeinate -is`를 실행하는 전용 LaunchAgent다. 배포 디렉터리의 같은 이름 plist를 `~/Library/LaunchAgents`에 설치하고 `launchctl bootstrap`으로 등록한다. 화면 잠금과 디스플레이 자동 꺼짐은 허용하며 유휴 상태에서 시스템이 잠드는 것을 막는다. `pmset -g assertions`와 LaunchAgent PID로 적용 상태를 확인한다. 이 호스트가 실제로 시스템 잠자기에 들어가거나 인터넷 연결을 잃으면 외부 요청을 처리할 수 없다.
