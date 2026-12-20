@@ -1,0 +1,15 @@
+{
+  "name": "sjyc-public-read-recovery",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "routes": [
+    { "pattern": "https://sjyc.efface.dev/api/v1/health*", "zone_name": "efface.dev" },
+    { "pattern": "https://sjyc.efface.dev/api/v1/programs*", "zone_name": "efface.dev" },
+    { "pattern": "https://sjyc.efface.dev/api/v1/spaces*", "zone_name": "efface.dev" },
+    { "pattern": "https://sjyc.efface.dev/api/v1/notices*", "zone_name": "efface.dev" },
+    { "pattern": "https://sjyc.efface.dev/api/v1/site/settings*", "zone_name": "efface.dev" }
+  ]
+}
