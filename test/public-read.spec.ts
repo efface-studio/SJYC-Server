@@ -9,7 +9,27 @@ const endpoint = origin + '/api/v1/programs';
 function mockGateway() {
   const send = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', send);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   return send;
+}
+
+function connectorError(changes: Record<string, unknown> = {}, extra: Record<string, string> = {}) {
+  const body = JSON.stringify({
+    cloudflare_error: true,
+    error_name: 'origin_bad_gateway',
+    error_code: 502,
+    retryable: true,
+    ...changes,
+  });
+  return new Response(body, {
+    status: 502,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': String(body.length),
+      'retry-after': '60',
+      ...extra,
+    },
+  });
 }
 
 afterEach(() => {
@@ -33,7 +53,10 @@ describe('공개 조회 502 처리', () => {
     const last = Response.json({ success: true }, { headers: { 'Cache-Control': 'no-store' } });
     const send = mockGateway().mockResolvedValueOnce(first).mockResolvedValueOnce(last);
     expect(await worker.fetch(request)).toBe(last);
-    expect(send.mock.calls).toEqual([[request], [request]]);
+    expect(send.mock.calls.map(([input]) => input instanceof Request && input.url)).toEqual([
+      request.url,
+      request.url,
+    ]);
     expect(first.bodyUsed).toBe(true);
     expect(last.bodyUsed).toBe(false);
   });
@@ -57,7 +80,7 @@ describe('공개 조회 502 처리', () => {
   );
 
   it.each(['x-request-id', 'retry-after', 'set-cookie'])(
-    '502 응답에 %s가 있으면 반복하지 않는다',
+    '서비스의 502 응답에 %s가 있으면 반복하지 않는다',
     async (key) => {
       const response = new Response(null, { status: 502, headers: { [key]: '1' } });
       const send = mockGateway().mockResolvedValue(response);
@@ -65,6 +88,41 @@ describe('공개 조회 502 처리', () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('중간 연결에서 생성한 502를 구분하고 요청 데이터 없이 시도 횟수를 기록한다', async () => {
+    const response = Response.json({ success: true });
+    const send = mockGateway().mockResolvedValueOnce(connectorError()).mockResolvedValueOnce(response);
+    const request = new Request(endpoint + '?page=1', { headers: { accept: '*/*' } });
+    expect(await worker.fetch(request)).toBe(response);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(console.warn).toHaveBeenCalledWith('sjyc-public-read-502', 'connector', 1);
+    expect(request.headers.get('accept')).toBe('*/*');
+    const outgoing = send.mock.calls[0]?.[0];
+    expect(outgoing instanceof Request && outgoing.headers.get('accept')).toBe('application/json');
+  });
+
+  it('서비스의 대기 지시와 불명확한 오류 형식은 그대로 보존한다', async () => {
+    const send = mockGateway();
+    for (const response of [
+      connectorError({ retryable: false }),
+      connectorError({ cloudflare_error: false }),
+      connectorError({ error_name: 'other' }),
+      connectorError({ error_code: 503 }),
+      connectorError({}, { 'content-length': '8192' }),
+      connectorError({}, { 'retry-after': '120' }),
+      connectorError({}, { 'x-request-id': 'app' }),
+      connectorError({}, { 'set-cookie': 'test=1' }),
+      new Response('invalid', {
+        status: 502,
+        headers: { 'content-type': 'application/json', 'content-length': '7', 'retry-after': '60' },
+      }),
+    ]) {
+      send.mockClear().mockResolvedValue(response);
+      expect(await worker.fetch(new Request(endpoint))).toBe(response);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(response.bodyUsed).toBe(false);
+    }
+  });
 
   it('인증, 하위 경로, 다른 호스트, 변경 요청을 반복하지 않는다', async () => {
     const response = new Response(null, { status: 502 });
