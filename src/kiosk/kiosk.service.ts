@@ -257,7 +257,9 @@ export class KioskService {
       });
       if (
         rows.length !== ids.length ||
-        rows.some((r) => (limited && !r.checkedInAt) || instant(r.date, r.endTime) <= Date.now())
+        rows.some(
+          (r) => released(r) || (limited && !r.checkedInAt) || instant(r.date, r.endTime) <= Date.now(),
+        )
       )
         throw conflict('처리할 수 없는 예약이 있습니다. 내역을 다시 확인해 주세요.');
       const now = new Date();

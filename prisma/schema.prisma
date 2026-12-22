@@ -337,6 +337,8 @@ model SpaceReservation {
   endTime           String
   checkedInAt       DateTime?
   checkedOutAt      DateTime?
+  /// 10분 미입실로 현장 이용에 개방한 시각. 수동 취소와 구분한다.
+  noShowAt          DateTime?
   kioskUse          String?
   companions        Json?
   headcount         Int

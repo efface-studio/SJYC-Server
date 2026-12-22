@@ -333,6 +333,7 @@ export type ReservationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled
 export interface SpaceReservation {
   branch?: string;
   actualCount?: number;
+  noShowAt?: string | null;
   kioskUse?: string | null;
   checkedInAt?: string | null;
   checkedOutAt?: string | null;

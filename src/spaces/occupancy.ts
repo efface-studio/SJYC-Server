@@ -24,6 +24,12 @@ export function occupiedDuring(period: BookingWindow): Prisma.SpaceReservationWh
 export const released = (r: Pick<SpaceReservation, 'date' | 'startTime' | 'checkedInAt'>, now = Date.now()) =>
   !r.checkedInAt && instantKst(r.date, r.startTime) + ARRIVAL_GRACE_MS <= now;
 
+export const noShowCancellation = (now = new Date()) => ({
+  status: 'cancelled' as const,
+  noShowAt: now,
+  reason: '예약 시작 후 10분 미입실로 현장 이용 전환',
+});
+
 export async function lockSpace(tx: Tx, id: string) {
   await tx.$queryRaw`SELECT id FROM "Space" WHERE id=${id} FOR UPDATE`;
   const space = await tx.space.findUnique({ where: { id, retiredAt: null } });
@@ -116,7 +122,7 @@ export async function checkWindow(
   if (!options.preview && others.length) {
     await tx.spaceReservation.updateMany({
       where: { id: { in: others.map((r) => r.id) }, spaceId: space.id, checkedInAt: null, status: active },
-      data: { status: 'cancelled', reason: '예약 시작 10분 경과 후 미이용으로 현장 전환' },
+      data: noShowCancellation(),
     });
   }
 }

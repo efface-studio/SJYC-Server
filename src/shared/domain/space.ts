@@ -45,9 +45,13 @@ export const ARRIVAL_GRACE_MS = 10 * 60_000;
 
 /** 일반 예약 상태와 방문 상태를 구분한다. 종료 작업이 실행되기 전에도 경계를 즉시 적용한다. */
 export function reservationPhase(
-  r: Pick<SpaceReservation, 'status' | 'date' | 'startTime' | 'endTime' | 'checkedInAt' | 'checkedOutAt'>,
+  r: Pick<
+    SpaceReservation,
+    'status' | 'date' | 'startTime' | 'endTime' | 'checkedInAt' | 'checkedOutAt' | 'noShowAt'
+  >,
   now = Date.now(),
 ) {
+  if (r.noShowAt) return 'unclaimed';
   if (r.status !== 'approved') return r.status;
   if (r.checkedOutAt || (r.checkedInAt && instantKst(r.date, r.endTime) <= now)) return 'checkedOut';
   if (r.checkedInAt) return 'inUse';

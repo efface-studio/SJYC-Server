@@ -37,12 +37,10 @@ function reservationFilter(status?: string, now = new Date()): Prisma.SpaceReser
     const expired = {
       OR: [{ date: { lt: day } }, { date: day, startTime: { lte: clockKst(deadline) } }],
     };
-    return {
-      ...confirmed,
-      checkedInAt: null,
-      checkedOutAt: null,
-      ...(status === 'reserved' ? { NOT: expired } : expired),
-    };
+    const waiting = { ...confirmed, checkedInAt: null, checkedOutAt: null };
+    if (status === 'reserved') return { ...waiting, NOT: expired };
+    // 개방 처리 전후 모두 미입실 목록에 유지한다. 취소 사유는 관리자가 작성하므로 판정에 쓰지 않는다.
+    return { OR: [{ ...waiting, ...expired }, { noShowAt: { not: null } }] };
   }
   const day = todayKst(now);
   const ended = {
@@ -54,7 +52,8 @@ function reservationFilter(status?: string, now = new Date()): Prisma.SpaceReser
   if (status === 'checkedOut') {
     return { ...confirmed, OR: [{ checkedOutAt: { not: null } }, { checkedInAt: { not: null }, ...ended }] };
   }
-  const saved = statusIn(status, ['pending', 'approved', 'rejected', 'cancelled'] as const);
+  if (status === 'cancelled') return { status, noShowAt: null };
+  const saved = statusIn(status, ['pending', 'approved', 'rejected'] as const);
   return saved ? { status: saved } : {};
 }
 

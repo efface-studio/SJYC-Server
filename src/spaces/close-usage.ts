@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit, type OnModuleDestroy } from '@nestjs/common';
+import { noShowCancellation } from './occupancy';
 import { PrismaService } from '../prisma/prisma.service';
 import { logger } from '../common/logger';
 import { todayKst } from '../shared/lib/format';
@@ -48,7 +49,7 @@ export class CloseUsage implements OnModuleInit, OnModuleDestroy {
         startTime: { lte: expiredTime },
         endTime: { gt: expiredTime },
       },
-      data: { status: 'cancelled', reason: '예약 시작 후 10분 미입실로 현장 이용 전환' },
+      data: noShowCancellation(now),
     });
   }
 }

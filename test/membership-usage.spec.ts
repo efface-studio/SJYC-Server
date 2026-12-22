@@ -1,3 +1,4 @@
+import { CloseUsage } from '../src/spaces/close-usage';
 import { configured } from '../src/reports/templates';
 import { randomBytes } from 'node:crypto';
 import supertest from 'supertest';
@@ -525,10 +526,38 @@ it('시설 상태 필터를 공간·날짜·검색어와 함께 적용하고 퇴
   time('14:10:00');
   expect(await count('reserved')).toBe(0);
   expect(await count('unclaimed')).toBe(1);
+  const closer = t.app.get(CloseUsage);
+  await closer.close();
+  expect(await count('unclaimed')).toBe(1);
+  expect(await count('cancelled')).toBe(0);
+  const mine = await t.prisma.spaceReservation.findUniqueOrThrow({ where: { id: next.body.data.id } });
+  expect(mine.noShowAt?.toISOString()).toBe(new Date().toISOString());
+  time('14:11:00');
+  await closer.close();
+  const repeat = await t.prisma.spaceReservation.findUniqueOrThrow({ where: { id: next.body.data.id } });
+  expect(repeat.noShowAt).toEqual(mine.noShowAt);
   await admin
     .post(url + '/' + next.body.data.id + '/status')
     .send({ action: 'cancel', reason: '뒤늦은 취소' })
     .expect(409);
+});
+
+it('수동 취소 문구와 관계없이 개방 시각이 있는 미입실만 따로 표시한다', async () => {
+  const { agent } = await signedIn(t);
+  const { agent: admin } = await signedIn(t, ['admin']);
+  const room = await createSpace(t);
+  const row = await agent.post(book(room.id)).send(request()).expect(201);
+  const url = '/api/v1/admin/reservations';
+  await admin
+    .post(url + '/' + row.body.data.id + '/status')
+    .send({ action: 'cancel', reason: '예약 시작 후 10분 미입실로 현장 이용 전환' })
+    .expect(201);
+  time('11:10:00');
+  await t.app.get(CloseUsage).close();
+  for (const status of ['cancelled', 'unclaimed']) {
+    const response = await admin.get(url).query({ date: today, spaceId: room.id, status }).expect(200);
+    expect(response.body.data.total).toBe(status === 'cancelled' ? 1 : 0);
+  }
 });
 
 it('시작 후 9분 59초에는 보호하며 정확히 10분이 되면 현장 이용으로 전환한다', async () => {
@@ -548,6 +577,14 @@ it('시작 후 9분 59초에는 보호하며 정확히 10분이 되면 현장 �
   await kiosk.action(start).expect(201);
   const previous = await t.prisma.spaceReservation.findUniqueOrThrow({ where: { id: before.id } });
   expect(previous.status).toBe('cancelled');
+  expect(previous.noShowAt).toEqual(new Date());
+  const { agent: admin } = await signedIn(t, ['admin']);
+  const list = await admin
+    .get('/api/v1/admin/reservations')
+    .query({ spaceId: room.id, status: 'unclaimed' })
+    .expect(200);
+  expect(list.body.data.total).toBe(1);
+  expect(list.body.data.items[0]).toMatchObject({ id: before.id, noShowAt: new Date().toISOString() });
   expect(await t.prisma.spaceAttendee.count({ where: { userId: walk.id } })).toBe(1);
 });
 

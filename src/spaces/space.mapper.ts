@@ -31,6 +31,7 @@ export function toReservation(
     spaceName: r.space.name,
     branch: r.space.branch,
     kioskUse: r.kioskUse,
+    noShowAt: r.noShowAt?.toISOString() ?? null,
     actualCount: r._count?.attendees,
     checkedInAt: r.checkedInAt?.toISOString() ?? null,
     checkedOutAt: r.checkedOutAt?.toISOString() ?? null,
