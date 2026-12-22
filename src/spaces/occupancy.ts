@@ -1,7 +1,7 @@
 import { Prisma, type User, type Space, type SpaceReservation } from '@prisma/client';
 import type { Tx } from '../prisma/prisma.service';
 import { AppException } from '../common/app-exception';
-import { ARRIVAL_GRACE_MS, instantKst } from '../shared/domain/space';
+import { ARRIVAL_GRACE_MS, clockKst, instantKst } from '../shared/domain/space';
 import { programLabel } from '../reports/performance';
 import { requireConfirmed } from '../users/membership';
 
@@ -37,19 +37,57 @@ export async function lockSpace(tx: Tx, id: string) {
   return space;
 }
 
-// 모든 입실 경로가 공간 → 회원 ID 순서로 잠근다. 서로 다른 공간의 동시 신청도 명단까지 확인한다.
-export async function resolveParty(tx: Tx, owner: string, numbers: string[]) {
-  const where = { OR: [{ id: owner }, { memberNo: { in: numbers } }] };
+// 예약, 입실, 정정 모두 회원 ID 순서로 잠근 뒤 상태와 점유를 확인한다.
+export async function lockedMembers(tx: Tx, numbers: string[], owner?: string) {
+  const byNumber = { memberNo: { in: numbers } };
+  const where = owner ? { OR: [{ id: owner }, byNumber] } : byNumber;
   const ids = (await tx.user.findMany({ where, select: { id: true } })).map((u) => u.id);
-  if (ids.length !== 1 + numbers.length)
-    throw new AppException('VALIDATION', '본인을 제외한 가입 완료 회원번호를 중복 없이 입력해 주세요.');
+  if (!ids.length) return [];
   await tx.$queryRaw(
     Prisma.sql`SELECT id FROM "User" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
   );
   const members = await tx.user.findMany({ where: { ...where, id: { in: ids } } });
   if (members.length !== ids.length) throw new AppException('CONFLICT', '회원 정보를 다시 확인해 주세요.');
+  return members;
+}
+
+export async function resolveParty(tx: Tx, owner: string, numbers: string[]) {
+  const members = await lockedMembers(tx, numbers, owner);
+  if (members.length !== 1 + numbers.length)
+    throw new AppException('VALIDATION', '본인을 제외한 가입 완료 회원번호를 중복 없이 입력해 주세요.');
   for (const u of members) requireConfirmed(u);
   return members;
+}
+
+function participantFilters(ids: string[]): Prisma.SpaceReservationWhereInput[] {
+  return [
+    { userId: { in: ids } },
+    { planned: { some: { userId: { in: ids } } }, checkedInAt: null },
+    { attendees: { some: { userId: { in: ids } } } },
+  ];
+}
+
+// 입실 중인 명단에 새로 합류하는 회원은 남은 이용 시간에 다른 예약이나 입실이 없어야 한다.
+export async function checkAddedAttendees(
+  tx: Tx,
+  row: Pick<SpaceReservation, 'id' | 'date' | 'endTime' | 'checkedOutAt'>,
+  ids: string[],
+) {
+  const now = new Date();
+  if (!ids.length || row.checkedOutAt || instantKst(row.date, row.endTime) <= +now) return;
+  const conflicts = await tx.spaceReservation.findMany({
+    where: {
+      id: { not: row.id },
+      AND: [occupiedDuring({ date: row.date, startTime: clockKst(now), endTime: row.endTime })],
+      OR: participantFilters(ids),
+    },
+    select: { date: true, startTime: true, checkedInAt: true },
+  });
+  if (conflicts.some((other) => !released(other, +now)))
+    throw new AppException(
+      'CONFLICT',
+      '추가한 회원의 다른 예약 또는 이용 시간과 겹칩니다. 명단을 확인해 주세요.',
+    );
 }
 
 export const plannedData = (owner: string, party: User[]) => ({
@@ -107,12 +145,7 @@ export async function checkWindow(
     where: {
       AND: [occupiedDuring(period)],
       id: options.bookingId ? { not: options.bookingId } : undefined,
-      OR: [
-        { spaceId: space.id },
-        { userId: { in: ids } },
-        { planned: { some: { userId: { in: ids } } }, checkedInAt: null },
-        { attendees: { some: { userId: { in: ids } } } },
-      ],
+      OR: [{ spaceId: space.id }, ...participantFilters(ids)],
     },
   });
   if (others.some((r) => !(options.onsite && released(r))))

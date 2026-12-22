@@ -11,6 +11,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { can } from '../shared/domain/permissions';
 import { memberNoSchema } from '../shared/domain/membership';
 import { todayKst } from '../shared/lib/format';
+import { checkAddedAttendees, lockedMembers } from '../spaces/occupancy';
 import { requireConfirmed } from '../users/membership';
 import { bands, csv, entries, reportProgram, summarize } from './performance';
 import { configured } from './templates';
@@ -170,20 +171,29 @@ export class ReportsController {
     return this.db.$transaction(async (tx) => {
       const row = await tx.spaceReservation.findFirst({
         where: { id, checkedInAt: { not: null }, voidedAt: null, attendees: { some: {} } },
-        select: selection,
+        select: { ...selection, endTime: true },
       });
       if (!row || row.revision !== input.revision) throw unavailable();
-      const members = await tx.user.findMany({
-        where: { memberNo: { in: input.people.map((p) => p.memberNo) } },
-      });
+      const members = input.void
+        ? []
+        : await lockedMembers(
+            tx,
+            input.people.map((p) => p.memberNo),
+          );
+      const previous = new Set(row.attendees.map((p) => p.userId));
+      const added: string[] = [];
       const after = input.void
         ? []
         : input.people.map(({ memberNo, ...person }) => {
             const found = members.find((u) => u.memberNo === memberNo);
             if (!found) throw new AppException('VALIDATION', '회원번호를 확인해 주세요.');
-            if (!row.attendees.some((p) => p.userId === found.id)) requireConfirmed(found);
+            if (!previous.has(found.id)) {
+              requireConfirmed(found);
+              added.push(found.id);
+            }
             return { ...person, userId: found.id };
           });
+      await checkAddedAttendees(tx, row, added);
       const changed = await tx.spaceReservation.updateMany({
         where: { id, revision: input.revision, voidedAt: null },
         data: {

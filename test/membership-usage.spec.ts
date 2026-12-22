@@ -452,6 +452,41 @@ it('예약 인원이 아닌 입실 명단을 집계하고 권한·수정 버전�
   expect((await admin.get(report).query(query)).body.data.records).toHaveLength(0);
 });
 
+it('이용 중인 두 공간의 실적을 동시에 정정할 때도 한 명을 중복 입실시킬 수 없다', async () => {
+  const { agent: admin } = await signedIn(t, ['admin']);
+  const extra = await createUser(t);
+  const visits = [];
+  for (let i = 0; i < 2; i++) {
+    const { agent, user } = await signedIn(t);
+    const room = await createSpace(t);
+    const res = await agent.post(book(room.id)).send(request()).expect(201);
+    visits.push({ id: res.body.data.id as string, kiosk: await identify(user.memberNo!) });
+  }
+  time('10:45:00');
+  const fixes = [];
+  for (const { id, kiosk } of visits) {
+    await kiosk.action({ kind: 'start', id, companionNos: [] }).expect(201);
+    const href = report + '/' + id;
+    const detail = await admin.get(href).expect(200);
+    const body = {
+      ...detail.body.data,
+      people: [
+        ...detail.body.data.people,
+        { memberNo: extra.memberNo, ageGroup: '중등', sex: '여', residence: '중구' },
+      ],
+      reason: '동반자 확인',
+      void: false,
+    };
+    fixes.push({ href, body });
+  }
+  const results = await Promise.all(fixes.map(({ href, body }) => admin.patch(href).send(body)));
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+  const winner = visits[results.findIndex((r) => r.status === 200)]!;
+  await winner.kiosk.action({ kind: 'end', ids: [winner.id] }).expect(201);
+  const next = fixes[results.findIndex((r) => r.status === 409)]!;
+  await admin.patch(next.href).send(next.body).expect(200);
+});
+
 it('조기 입실한 시간에도 공간과 동반자를 중복 배정하거나 일정을 차단할 수 없다', async () => {
   const { agent, user } = await signedIn(t);
   const { agent: admin } = await signedIn(t, ['admin']);
