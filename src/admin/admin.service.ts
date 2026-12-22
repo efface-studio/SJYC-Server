@@ -1,3 +1,4 @@
+import { todayKst } from '../shared/lib/format';
 import { Injectable } from '@nestjs/common';
 import type { Prisma, Role, User as UserRow, UserStatus } from '@prisma/client';
 import { AuditService, toAuditEvent } from '../audit/audit.service';
@@ -35,7 +36,7 @@ export class AdminService {
       submitted,
       inPeriod,
       clubPending,
-      reservPending,
+      reservationsToday,
       inqOpen,
       noticesPublished,
       apps,
@@ -45,7 +46,7 @@ export class AdminService {
       this.prisma.programApplication.count({ where: { status: 'submitted' } }),
       this.prisma.programApplication.count({ where: { createdAt: { gte: since } } }),
       this.prisma.clubApplication.count({ where: { status: 'pending' } }),
-      this.prisma.spaceReservation.count({ where: { status: 'pending' } }),
+      this.prisma.spaceReservation.count({ where: { status: 'approved', date: todayKst() } }),
       this.prisma.inquiry.count({ where: { status: 'open' } }),
       this.prisma.notice.count({ where: { status: 'published' } }),
       this.prisma.programApplication.findMany({
@@ -61,7 +62,7 @@ export class AdminService {
       applicationsSubmitted: submitted,
       applicationsInPeriod: inPeriod,
       clubApplicationsPending: clubPending,
-      reservationsPending: reservPending,
+      reservationsToday,
       inquiriesOpen: inqOpen,
       noticesPublished,
       recentApplications: apps.map(toApplication),
@@ -74,11 +75,18 @@ export class AdminService {
     const status = statusIn(q.status, USER_STATUSES);
     const where: Prisma.UserWhereInput = {
       ...(status ? { status } : {}),
+      ...(status === 'active'
+        ? { AND: [{ OR: [{ guardianConsentAt: null }, { guardianApprovedAt: { not: null } }] }] }
+        : {}),
+      ...(q.status === 'awaiting'
+        ? { status: 'active' as const, guardianConsentAt: { not: null }, guardianApprovedAt: null }
+        : {}),
       ...(text
         ? {
             OR: [
+              { memberNo: text },
               { name: { contains: text, mode: 'insensitive' } },
-              { email: { contains: text, mode: 'insensitive' } },
+              { kioskOnly: false, email: { contains: text, mode: 'insensitive' } },
             ],
           }
         : {}),

@@ -10,6 +10,10 @@ import { type ProgramApplyInput, programApplySchema } from '../shared/domain/sch
 import { ProgramsService, type ProgramQuery } from './programs.service';
 
 const listQuery = pageQuery.extend({
+  month: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+    .optional(),
   q: z.string().max(100).optional(),
   categoryId: z.string().max(64).optional(),
   recruitStatus: z.enum(['upcoming', 'open', 'full', 'closed']).optional().catch(undefined),

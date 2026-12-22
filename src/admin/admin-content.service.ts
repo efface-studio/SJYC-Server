@@ -27,6 +27,7 @@ const programData = (input: ProgramFormInput) => ({
   description: input.description,
   target: input.target,
   place: input.place,
+  branch: input.branch,
   startsAt: kst(input.startsAt, '09:00'),
   endsAt: kst(input.endsAt, '18:00'),
   recruitStartsAt: kst(input.recruitStartsAt, '09:00'),

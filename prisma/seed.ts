@@ -41,6 +41,10 @@ async function main() {
         name: u.name,
         phone: u.phone,
         birthYear: u.birthYear,
+        birthDate: date(u.birthDate),
+        memberNo: u.memberNo,
+        sex: u.sex,
+        residence: u.residence,
         roles: u.roles,
         status: u.status,
         emailVerified: u.emailVerified,
@@ -50,6 +54,14 @@ async function main() {
         passwordHash,
       })),
     });
+    // 샘플 회원번호를 발급한 연도별로 다음 가입 순번을 이어 간다.
+    const counters = new Map<number, number>();
+    for (const u of db.users) {
+      if (!u.memberNo) continue;
+      const year = Number(new Date(Date.parse(u.createdAt) + 9 * 3600000).toISOString().slice(0, 4));
+      counters.set(year, Math.max(counters.get(year) ?? 0, Number(u.memberNo.slice(0, 5))));
+    }
+    await tx.memberNumberCounter.createMany({ data: [...counters].map(([year, last]) => ({ year, last })) });
     await tx.programCategory.createMany({
       data: db.categories.map((c, i) => ({ id: c.id, name: c.name, group: c.group, sortOrder: i })),
     });
@@ -58,6 +70,7 @@ async function main() {
       data: db.programs.map((p) => ({
         id: p.id,
         title: p.title,
+        branch: p.branch,
         categoryId: p.categoryId,
         summary: p.summary,
         description: p.description,

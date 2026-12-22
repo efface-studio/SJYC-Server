@@ -13,6 +13,7 @@ import type {
   PublishStatus,
   RecruitStatus,
   ReservationStatus,
+  User,
   UserStatus,
 } from './types';
 
@@ -63,11 +64,35 @@ export const USER_STATUS: Record<UserStatus, Label> = {
   withdrawn: { text: '탈퇴', tone: 'neutral' },
 };
 
+export const MEMBER_FILTERS = {
+  ...USER_STATUS,
+  awaiting: { text: '가입 승인 대기', tone: 'warning' },
+} satisfies Record<string, Label>;
+
+export const memberState = (u: Pick<User, 'status' | 'pendingApproval'>) =>
+  u.status === 'active' && u.pendingApproval ? 'awaiting' : u.status;
+
 export const RESERVATION_STATUS: Record<ReservationStatus, Label> = {
   pending: { text: '승인 대기', tone: 'info' },
   approved: { text: '예약 확정', tone: 'success' },
   rejected: { text: '반려', tone: 'danger' },
   cancelled: { text: '취소', tone: 'neutral' },
+};
+
+/** approved는 오늘의 확정 건 전체를 여는 기존 대시보드 링크에도 사용한다. */
+export const RESERVATION_FILTERS = {
+  reserved: { text: '입실 전', tone: 'info' },
+  inUse: { text: '이용 중', tone: 'success' },
+  checkedOut: { text: '퇴실 완료', tone: 'neutral' },
+  unclaimed: { text: '미입실', tone: 'warning' },
+  cancelled: RESERVATION_STATUS.cancelled,
+  approved: { text: '확정 전체', tone: 'success' },
+} satisfies Record<string, Label>;
+
+export const RESERVATION_PHASE = {
+  ...RESERVATION_STATUS,
+  ...RESERVATION_FILTERS,
+  reserved: RESERVATION_STATUS.approved,
 };
 
 export const CLUB_ROLE_LABEL: Record<ClubRole, string> = { leader: '대표', member: '동아리원' };

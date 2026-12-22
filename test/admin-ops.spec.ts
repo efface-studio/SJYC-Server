@@ -58,7 +58,7 @@ describe('프로그램 신청 처리', () => {
 });
 
 describe('공간 예약 처리', () => {
-  it('대기 예약만 확정·반려하고 신청자에게 알린다, 공간 예약 중지도 바꾼다', async () => {
+  it('예약 즉시 확정되고 일반 심사 API는 제공하지 않으며 공간 예약을 중지할 수 있다', async () => {
     const s = await createSpace(t);
     let date = addDays(todayKst(), 1);
     while (weekdayOf(date) === 0 || weekdayOf(date) === 6) date = addDays(date, 1);
@@ -69,7 +69,7 @@ describe('공간 예약 처리', () => {
         date,
         startTime: '10:00',
         endTime: '11:00',
-        headcount: 2,
+        headcount: 1,
         phone: '01012345678',
         purpose: '스터디 모임',
         agreePrivacy: 'on',
@@ -77,16 +77,11 @@ describe('공간 예약 처리', () => {
       .expect(201);
 
     const { agent } = await signedIn(t, ['staff']);
-    const ok = await agent
-      .post(`/api/v1/admin/reservations/${r.body.data.id}/decision`)
+    expect(r.body.data.status).toBe('approved');
+    await agent
+      .post('/api/v1/admin/reservations/' + r.body.data.id + '/decision')
       .send({ decision: 'approved' })
-      .expect(200);
-    expect(ok.body.data.status).toBe('approved');
-    const again = await agent
-      .post(`/api/v1/admin/reservations/${r.body.data.id}/decision`)
-      .send({ decision: 'rejected', reason: '점검' })
-      .expect(409);
-    expect(again.body.error.reason).toBe('INVALID_STATE');
+      .expect(404);
     expect((await notificationsOf(user.user.id))[0]).toMatchObject({
       kind: 'reservation',
       title: '공간 예약이 확정되었습니다',

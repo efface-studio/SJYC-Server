@@ -6,20 +6,22 @@ import { AppException } from '../common/app-exception';
 import { checkActivity } from '../operations/developer-controls';
 import { partySize, type Party } from '../rentals/rental-input';
 import { todayKst } from '../shared/lib/format';
-import { buildSlots } from '../shared/domain/space';
+import { buildSlots, clockKst as nowTime, instantKst as instant, overlaps } from '../shared/domain/space';
+import { ageOn } from '../shared/domain/membership';
+import { requireConfirmed } from '../users/membership';
+import {
+  active,
+  actualData,
+  checkWindow,
+  lockSpace,
+  plannedData,
+  released,
+  resolveParty,
+} from '../spaces/occupancy';
 import { ProgramsService, lockProgram } from '../programs/programs.service';
 import { AttendanceService } from '../attendance/attendance.service';
 
 const conflict = (message: string) => new AppException('CONFLICT', message);
-const nowTime = () =>
-  new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Seoul',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(new Date());
-const active = { in: ['pending', 'approved'] as ('pending' | 'approved')[] };
-const instant = (day: string, time: string) => Date.parse(day + 'T' + time + ':00+09:00');
 @Injectable()
 export class KioskService {
   constructor(
@@ -55,26 +57,36 @@ export class KioskService {
     const day = todayKst(),
       time = nowTime();
     const spaces = await this.db.space.findMany({
+      where: { retiredAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: {
+        blocks: { where: { date: day } },
         reservations: {
           where: { date: day, status: active, checkedOutAt: null },
-          select: { startTime: true, endTime: true, checkedInAt: true },
+          select: { date: true, startTime: true, endTime: true, checkedInAt: true },
         },
       },
     });
     return spaces.map((s) => ({
       id: s.id,
       name: s.name,
+      branch: s.branch,
+      maxHours: s.maxHours,
       floor: s.floor,
       description: s.description,
       capacity: s.capacity,
       slots: buildSlots(day, []).map((slot) => {
-        const r = s.reservations.find((r) => r.startTime < slot.end && r.endTime > slot.start);
+        const blocked = s.blocks.some((b) => overlaps(slot.start, slot.end, b.startTime, b.endTime));
+        const r = s.reservations.find(
+          (r) =>
+            slot.start < r.endTime &&
+            (r.startTime < slot.end || (r.checkedInAt && nowTime(r.checkedInAt) < slot.end)) &&
+            !(slot.start <= time && released(r)),
+        );
         const state =
           slot.end <= time
             ? '시간경과'
-            : !s.reservable
+            : !s.reservable || blocked
               ? '이용불가'
               : r?.checkedInAt
                 ? '이용중'
@@ -85,162 +97,157 @@ export class KioskService {
       }),
     }));
   }
-  async reserve(user: User, spaceId: string, starts: string[], party: Party, quote = false) {
+  async reserve(user: User, spaceId: string, starts: string[], numbers: string[], quote = false) {
     await checkActivity(this.db, 'spaces');
+    requireConfirmed(user);
     const day = todayKst(),
-      year = Number(day.slice(0, 4));
-    const age = user.birthDate
-      ? year -
-        user.birthDate.getUTCFullYear() -
-        (day.slice(5) < user.birthDate.toISOString().slice(5, 10) ? 1 : 0)
-      : user.birthYear
-        ? year - user.birthYear
-        : null;
-    if (age === null || age < 9 || age > 24)
-      throw conflict(
-        '시설 현장 신청은 만 9~24세 청소년 회원이 이용할 수 있습니다. 생년월일을 확인해 주세요.',
-      );
+      age = ageOn(user.birthDate!.toISOString().slice(0, 10), day);
+    if (age < 9 || age > 24) throw conflict('시설 현장 신청은 만 9~24세 청소년 회원이 이용할 수 있습니다.');
     return this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM "Space" WHERE id=${spaceId} FOR UPDATE`;
-      const s = await tx.space.findUnique({ where: { id: spaceId } });
-      const headcount = 1 + partySize(party),
-        now = nowTime();
-      if (!s?.reservable || headcount > s.capacity)
-        throw conflict('공간 이용 가능 여부와 수용 인원을 확인해 주세요.');
-      const records = await tx.spaceReservation.findMany({
-        where: { date: day, status: active, OR: [{ spaceId }, { userId: user.id }] },
+      const s = await lockSpace(tx, spaceId);
+      const party = await resolveParty(tx, user.id, numbers);
+      const now = nowTime();
+      const selected = buildSlots(day, []).filter((slot) => starts.includes(slot.start) && slot.end > now);
+      if (
+        !selected.length ||
+        selected.length !== starts.length ||
+        selected.some((slot, i) => i > 0 && selected[i - 1]?.end !== slot.start)
+      )
+        throw conflict('연속된 이용 가능 시간대를 선택해 주세요.');
+      if (selected.length > s.maxHours)
+        throw conflict('이 공간은 최대 ' + s.maxHours + '시간까지 이용할 수 있습니다.');
+      const startTime = selected[0]!.start,
+        endTime = selected.at(-1)!.end;
+      const current = startTime <= now;
+      const mine = await tx.spaceReservation.findMany({
+        where: { date: day, status: active, userId: user.id, spaceId },
       });
-      const mine = records.filter((r) => r.userId === user.id && r.spaceId === spaceId);
-      const hours = (r: (typeof mine)[number]) =>
-        r.kioskUse && !['reservation', 'charged'].includes(r.kioskUse)
-          ? 0
-          : (instant(day, r.endTime) - instant(day, r.startTime)) / 3600000;
-      const remaining = Math.max(
+      const used = mine.reduce(
+        (sum, r) =>
+          sum +
+          (instant(day, r.endTime) - instant(day, r.startTime)) / 3600000 -
+          Number(['linked', 'spent', 'single'].includes(r.kioskUse ?? '')),
         0,
-        env().KIOSK_DAILY_SPACE_HOURS - mine.reduce((sum, r) => sum + hours(r), 0),
       );
+      const remaining = Math.max(0, env().KIOSK_DAILY_SPACE_HOURS - used);
       const free = Math.max(
         0,
         env().KIOSK_DAILY_WALK_INS - mine.filter((r) => r.kioskUse === 'single').length,
       );
       const exhausted =
-        mine.filter((r) => r.checkedInAt && r.startTime <= now).reduce((sum, r) => sum + hours(r), 0) >=
-        env().KIOSK_DAILY_SPACE_HOURS;
-      const slots = buildSlots(
-        day,
-        records.filter((r) => !r.checkedOutAt),
-      );
-      const selected = slots.filter(
-        (slot) => starts.includes(slot.start) && slot.available && slot.end > now,
-      );
-      if (selected.length !== starts.length)
-        throw conflict('이미 이용 중이거나 신청할 수 없는 시간이 있습니다. 시간을 다시 선택해 주세요.');
-      const entries = selected.map((slot) => {
-        const current = slot.start <= now;
-        const linked = selected.some((other) => other.start === slot.end);
-        const kind = !current
-          ? 'reservation'
-          : linked
-            ? 'linked'
-            : exhausted
-              ? 'spent'
-              : free
-                ? 'single'
-                : 'charged';
-        return {
-          spaceId,
-          userId: user.id,
-          date: day,
-          applicantName: user.name,
-          phone: user.phone ?? '',
-          purpose: '키오스크 현장 시설 이용',
-          status: 'approved' as const,
-          headcount,
-          startTime: slot.start,
-          endTime: slot.end,
-          companions: party,
-          kioskUse: kind,
-          checkedInAt: current ? new Date() : null,
-        };
-      });
-      const cost = entries.filter((e) => ['reservation', 'charged'].includes(e.kioskUse)).length;
+        mine
+          .filter((r) => r.checkedInAt && r.startTime <= now)
+          .reduce(
+            (total, r) =>
+              total +
+              (instant(day, r.endTime) - instant(day, r.startTime)) / 3600000 -
+              Number(['linked', 'spent', 'single'].includes(r.kioskUse ?? '')),
+            0,
+          ) >= env().KIOSK_DAILY_SPACE_HOURS;
+      const kioskUse = !current
+        ? 'reservation'
+        : selected.length > 1
+          ? 'linked'
+          : exhausted
+            ? 'spent'
+            : free
+              ? 'single'
+              : 'charged';
+      const cost = selected.length - Number(['linked', 'spent', 'single'].includes(kioskUse));
       if (cost > remaining)
         throw conflict('남은 예약 가능 시간은 ' + remaining + '시간입니다. 시간대를 다시 선택해 주세요.');
-      const message = s.name + ' ' + starts.slice().sort().join(', ') + ' 이용을 신청했습니다.';
+      await checkWindow(tx, s, party, { date: day, startTime, endTime }, { onsite: current, preview: quote });
       if (!quote) {
-        await tx.spaceReservation.createMany({ data: entries });
-        if (
-          entries.some((e) => e.checkedInAt) &&
-          !(await tx.centerVisit.findFirst({ where: { userId: user.id, day, exitedAt: null } }))
-        ) {
-          await tx.centerVisit.create({ data: { userId: user.id, day, requestId: crypto.randomUUID() } });
-        }
+        await tx.spaceReservation.create({
+          data: {
+            spaceId,
+            userId: user.id,
+            date: day,
+            startTime,
+            endTime,
+            applicantName: user.name,
+            phone: user.phone ?? '',
+            purpose: '키오스크 현장 시설 이용',
+            status: 'approved',
+            headcount: party.length,
+            kioskUse,
+            planned: plannedData(user.id, party),
+            ...(current ? actualData(s, party, day) : {}),
+          },
+        });
+        if (current) await this.recordVisit(tx, user.id, day);
       }
-      return { message, remaining, free, cost, walkIn: entries.some((e) => e.checkedInAt) };
+      return {
+        message:
+          s.name +
+          ' ' +
+          startTime +
+          '–' +
+          endTime +
+          (current ? ' 이용을 시작했습니다.' : ' 예약을 확정했습니다.'),
+        remaining,
+        free,
+        cost,
+        walkIn: current,
+      };
     });
   }
-  async bookings(userId: string) {
+  private async recordVisit(tx: Prisma.TransactionClient, userId: string, day: string) {
+    if (!(await tx.centerVisit.findFirst({ where: { userId, day, exitedAt: null } })))
+      await tx.centerVisit.create({ data: { userId, day, requestId: crypto.randomUUID() } });
+  }
+  async bookings(user: User, limited: boolean) {
+    requireConfirmed(user);
     const rows = await this.db.spaceReservation.findMany({
-      where: { userId, date: { gte: todayKst() }, status: active, checkedOutAt: null },
-      include: { space: true },
+      where: {
+        userId: user.id,
+        date: limited ? todayKst() : { gte: todayKst() },
+        status: active,
+        checkedOutAt: null,
+      },
+      include: { space: true, planned: { select: { user: { select: { name: true, memberNo: true } } } } },
       orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
     });
     return rows
-      .filter((r) => instant(r.date, r.endTime) > Date.now())
+      .filter((r) => instant(r.date, r.endTime) > Date.now() && !released(r))
       .map((r) => ({
         id: r.id,
-        label: r.space.name,
+        label: r.space.branch + ' · ' + r.space.name,
         detail: r.date + ' ' + r.startTime + '–' + r.endTime,
-        started: !!r.checkedInAt && instant(r.date, r.startTime) <= Date.now(),
-        canStart:
-          r.status === 'approved' && !r.checkedInAt && instant(r.date, r.startTime) - 1800000 <= Date.now(),
-      }));
+        started: !!r.checkedInAt,
+        canCancel: !limited,
+        canStart: !r.checkedInAt && instant(r.date, r.startTime) - 1800000 <= Date.now(),
+        planned: r.planned.map((p) => p.user.name[0] + '** · ***' + p.user.memberNo?.slice(-5)),
+      }))
+      .filter((r) => !limited || r.started || r.canStart);
   }
-  async startBooking(userId: string, id: string) {
+  async startBooking(userId: string, id: string, numbers: string[]) {
+    await checkActivity(this.db, 'spaces');
     return this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
       const seed = await tx.spaceReservation.findFirst({ where: { id, userId } });
       if (!seed) throw new AppException('NOT_FOUND');
-      await tx.$queryRaw`SELECT id FROM "Space" WHERE id=${seed.spaceId} FOR UPDATE`;
+      const space = await lockSpace(tx, seed.spaceId);
+      const party = await resolveParty(tx, userId, numbers);
       const r = await tx.spaceReservation.findFirst({
-        where: { id, userId, status: 'approved', checkedInAt: null, checkedOutAt: null },
+        where: { id, userId, status: active, checkedInAt: null, checkedOutAt: null },
       });
-      if (!r || instant(r.date, r.endTime) <= Date.now()) throw conflict('처리 가능한 예약이 없습니다.');
-
-      if (r.status !== 'approved' || r.checkedInAt || instant(r.date, r.startTime) - 1800000 > Date.now())
-        throw conflict('확정된 예약 시간 30분 전부터 이용할 수 있습니다.');
-      const later = await tx.spaceReservation.findMany({
-        where: {
-          userId,
-          spaceId: r.spaceId,
-          date: r.date,
-          status: 'approved',
-          checkedInAt: null,
-          checkedOutAt: null,
-          startTime: { gte: r.endTime },
-        },
-        orderBy: { startTime: 'asc' },
+      if (!r || released(r) || instant(r.date, r.endTime) <= Date.now())
+        throw conflict('입실 가능한 예약이 없습니다. 빈 공간은 현장 이용을 신청해 주세요.');
+      if (instant(r.date, r.startTime) - 1800000 > Date.now())
+        throw conflict('예약 시간 30분 전부터 이용할 수 있습니다.');
+      if (instant(r.date, r.endTime) - instant(r.date, r.startTime) > space.maxHours * 3600000)
+        throw conflict('최대 이용시간을 초과했습니다.');
+      const startTime = nowTime() < r.startTime ? nowTime() : r.startTime;
+      await checkWindow(tx, space, party, { ...r, startTime }, { bookingId: id });
+      const saved = await tx.spaceReservation.update({
+        where: { id, checkedInAt: null, checkedOutAt: null, status: active },
+        data: { status: 'approved', ...actualData(space, party, r.date) },
       });
-      const ids = [id];
-      let end = r.endTime;
-      for (const next of later) {
-        if (next.startTime !== end) break;
-        ids.push(next.id);
-        end = next.endTime;
-      }
-      const saved = await tx.spaceReservation.updateMany({
-        where: { id: { in: ids }, userId, status: 'approved', checkedInAt: null, checkedOutAt: null },
-        data: { checkedInAt: new Date() },
-      });
-      if (saved.count !== ids.length) throw conflict('예약 상태가 변경되었습니다.');
-
-      if (!(await tx.centerVisit.findFirst({ where: { userId, day: todayKst(), exitedAt: null } })))
-        await tx.centerVisit.create({ data: { userId, day: todayKst(), requestId: crypto.randomUUID() } });
-      return { message: '시설 이용을 시작했습니다.' };
+      await this.recordVisit(tx, userId, r.date);
+      return { message: space.name + ' · ' + party.length + '명 이용을 시작했습니다.', id: saved.id };
     });
   }
-  async finishBookings(userId: string, ids: string[]) {
+  async finishBookings(userId: string, ids: string[], limited = false) {
     return this.db.$transaction(async (tx) => {
       await tx.$queryRaw(
         Prisma.sql`SELECT id FROM "SpaceReservation" WHERE "userId"=${userId} AND id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
@@ -248,12 +255,13 @@ export class KioskService {
       const rows = await tx.spaceReservation.findMany({
         where: { id: { in: ids }, userId, status: active, checkedOutAt: null },
       });
-      if (rows.length !== ids.length || rows.some((r) => instant(r.date, r.endTime) <= Date.now()))
+      if (
+        rows.length !== ids.length ||
+        rows.some((r) => (limited && !r.checkedInAt) || instant(r.date, r.endTime) <= Date.now())
+      )
         throw conflict('처리할 수 없는 예약이 있습니다. 내역을 다시 확인해 주세요.');
       const now = new Date();
-      const leave = rows
-        .filter((r) => r.checkedInAt && instant(r.date, r.startTime) <= +now)
-        .map((r) => r.id);
+      const leave = rows.filter((r) => r.checkedInAt).map((r) => r.id);
       await tx.spaceReservation.updateMany({
         where: { id: { in: leave }, userId },
         data: { checkedOutAt: now },
@@ -262,7 +270,13 @@ export class KioskService {
         where: { id: { in: ids.filter((id) => !leave.includes(id)) }, userId },
         data: { status: 'cancelled', checkedInAt: null },
       });
-      return { message: '선택한 ' + ids.length + '건의 취소·퇴실을 완료했습니다.' };
+      const message = [
+        leave.length && '퇴실 ' + leave.length + '건',
+        ids.length > leave.length && '예약 취소 ' + (ids.length - leave.length) + '건',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      return { message: message + '을 처리했습니다.' };
     });
   }
   private async checkProgramDesk(id: string) {

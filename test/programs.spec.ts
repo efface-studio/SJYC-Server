@@ -14,6 +14,33 @@ beforeEach(() => clearRateLimits(t));
 const apply = { phone: '010-1234-5678', note: '', agreePrivacy: 'on' };
 
 describe('프로그램 조회', () => {
+  it('서울 기준 월 경계에서 진행 중인 일정과 모집 마감일을 포함하며 지점을 표시한다', async () => {
+    const tag = '월경계' + Date.now();
+    async function schedule(label: string, from: string, to: string, deadline: string) {
+      const program = await createProgram(t, { title: tag + label });
+      await t.prisma.program.update({
+        where: { id: program.id },
+        data: {
+          branch: '분관',
+          startsAt: new Date(from),
+          endsAt: new Date(to),
+          recruitEndsAt: new Date(deadline),
+        },
+      });
+    }
+    await schedule('월초', '2026-10-30T12:00:00Z', '2026-10-31T15:00:00Z', '2026-10-29T00:00:00Z');
+    await schedule('월말', '2026-11-30T14:59:59Z', '2026-12-02T16:00:00Z', '2026-10-27T00:00:00Z');
+    await schedule('마감', '2026-12-03T01:00:00Z', '2026-12-03T03:00:00Z', '2026-10-31T15:00:00Z');
+    await schedule('다음달', '2026-11-30T15:00:00Z', '2026-12-02T01:00:00Z', '2026-11-30T15:00:00Z');
+    const query = { q: tag, month: '2026-11' };
+    const res = await t.http.get('/api/v1/programs').query(query).expect(200);
+    expect(res.body.data.total).toBe(3);
+    for (const label of ['월초', '월말', '마감'])
+      expect(res.body.data.items).toContainEqual(
+        expect.objectContaining({ title: tag + label, branch: '분관' }),
+      );
+    await t.http.get('/api/v1/programs').query({ month: '2026-13' }).expect(400);
+  });
   it('게시된 것만, 모집 중 → 예정 → 마감 순으로 보여주고 검색·상태로 거른다', async () => {
     const tag = `조회${Date.now()}`;
     const open = await createProgram(t, { title: `${tag} 모집중` });

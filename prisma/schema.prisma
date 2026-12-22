@@ -33,31 +33,42 @@ enum OAuthProvider {
 }
 
 model User {
-  id            String          @id @default(cuid())
+  id                    String           @id @default(cuid())
   /// 소문자로 저장한다
-  email         String          @unique
-  name          String
-  phone         String?
-  birthYear     Int?
-  birthDate     DateTime?       @db.Date
+  email                 String           @unique
+  name                  String
+  phone                 String?
+  birthYear             Int?
+  birthDate             DateTime?        @db.Date
+  memberNo              String?          @unique @db.VarChar(8)
+  sex                   String?
+  residence             String?
+  guardianName          String?
+  guardianRelation      String?
+  guardianConsentAt     DateTime?
+  guardianApprovedAt    DateTime?
+  guardianApprovedBy    String?
+  kioskOnly             Boolean          @default(false)
+  spaceAttendees        SpaceAttendee[]
+  plannedSpaces         SpaceCompanion[]
   /// argon2id. 소셜 로그인 전용 계정은 비어 있다
-  passwordHash  String?
-  roles         Role[]          @default([member])
-  status        UserStatus      @default(active)
+  passwordHash          String?
+  roles                 Role[]           @default([member])
+  status                UserStatus       @default(active)
   signupPhoneVerifiedAt DateTime?
   /// 번호 소유 확인 없이 신규 일반회원 가입만 완료한 시각
-  temporarySignupAt DateTime?
-  emailVerified Boolean         @default(false)
-  providers     OAuthProvider[] @default([])
+  temporarySignupAt     DateTime?
+  emailVerified         Boolean          @default(false)
+  providers             OAuthProvider[]  @default([])
   /// ConsentRecord[] — 약관·개인정보·마케팅 동의 이력
-  consents      Json            @default("[]")
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
+  consents              Json             @default("[]")
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
 
-  visits CenterVisit[]
-  rentals Rental[]
-  waits ProgramWait[]
-  socialIdentities SocialIdentity[]
+  visits             CenterVisit[]
+  rentals            Rental[]
+  waits              ProgramWait[]
+  socialIdentities   SocialIdentity[]
   profilePhoto       UserProfilePhoto?
   sessions           Session[]
   authTokens         AuthToken[]
@@ -72,11 +83,17 @@ model User {
   attendance         AttendanceRecord[]
 }
 
+/// 가입이 확정되는 시점에만 연도별 일련번호를 할당한다.
+model MemberNumberCounter {
+  year Int @id
+  last Int
+}
+
 model SocialIdentity {
   userId   String
   provider OAuthProvider
   subject  String
-  user     User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([userId, provider])
   @@unique([provider, subject])
@@ -90,15 +107,15 @@ model UserProfilePhoto {
 
 /// 로그인 세션 — 쿠키에는 원문 토큰, DB 에는 SHA-256 해시만 둔다
 model Session {
-  id        String   @id @default(cuid())
-  tokenHash String   @unique
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  remembered Boolean @default(false)
-  operatorLogin Boolean @default(false)
-  userAgent String?
-  createdAt DateTime @default(now())
+  id            String   @id @default(cuid())
+  tokenHash     String   @unique
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt     DateTime
+  remembered    Boolean  @default(false)
+  operatorLogin Boolean  @default(false)
+  userAgent     String?
+  createdAt     DateTime @default(now())
 
   @@index([userId])
 }
@@ -181,6 +198,7 @@ model ProgramCategory {
 }
 
 model Program {
+  branch          String               @default("중구청소년센터")
   id              String               @id @default(cuid())
   title           String
   categoryId      String
@@ -200,10 +218,10 @@ model Program {
   cancelDeadline  DateTime
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
-  onsiteEnabled Boolean @default(false)
-  waitlistEnabled Boolean @default(false)
-  waits ProgramWait[]
-  onsiteGroups OnsiteGroup[]
+  onsiteEnabled   Boolean              @default(false)
+  waitlistEnabled Boolean              @default(false)
+  waits           ProgramWait[]
+  onsiteGroups    OnsiteGroup[]
   applications    ProgramApplication[]
 
   @@index([status, recruitEndsAt])
@@ -239,45 +257,97 @@ enum ReservationStatus {
 }
 
 model Space {
-  id           String             @id @default(cuid())
-  name         String
-  floor        String
-  capacity     Int
-  description  String
+  branch        String             @default("중구청소년센터")
+  category      String             @default("활동공간")
+  reportProgram String             @default("시설 이용")
+  maxHours      Int                @default(3)
+  retiredAt     DateTime?
+  blocks        SpaceBlock[]
+  id            String             @id @default(cuid())
+  name          String
+  floor         String
+  capacity      Int
+  description   String
   /// 예약 접수 여부 (휴관·점검 시 관리자가 끈다)
-  reservable   Boolean            @default(true)
-  sortOrder    Int                @default(0)
-  createdAt    DateTime           @default(now())
-  updatedAt    DateTime           @updatedAt
-  reservations SpaceReservation[]
+  reservable    Boolean            @default(true)
+  sortOrder     Int                @default(0)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  reservations  SpaceReservation[]
+}
+
+model SpaceBlock {
+  id        String @id @default(cuid())
+  spaceId   String
+  space     Space  @relation(fields: [spaceId], references: [id])
+  date      String
+  startTime String
+  endTime   String
+  reason    String
+
+  @@index([spaceId, date])
+}
+
+/// 예약 명단과 실제 명단을 별도로 보존한다.
+model SpaceCompanion {
+  reservationId String
+  reservation   SpaceReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User             @relation(fields: [userId], references: [id])
+
+  @@id([reservationId, userId])
+  @@index([userId])
+}
+
+model SpaceAttendee {
+  reservationId String
+  reservation   SpaceReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User             @relation(fields: [userId], references: [id])
+  /// 가입 정보가 변경되어도 과거 보고서의 집계 기준을 유지한다.
+  ageGroup      String
+  sex           String
+  residence     String
+
+  @@id([reservationId, userId])
+  @@index([userId])
 }
 
 model SpaceReservation {
-  id            String            @id @default(cuid())
-  spaceId       String
-  space         Space             @relation(fields: [spaceId], references: [id])
-  userId        String
-  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  applicantName String
+  planned           SpaceCompanion[]
+  attendees         SpaceAttendee[]
+  usedBranch        String?
+  usedCategory      String?
+  usedSpaceName     String?
+  usedReportProgram String?
+  revision          Int               @default(0)
+  voidedAt          DateTime?
+  id                String            @id @default(cuid())
+  spaceId           String
+  space             Space             @relation(fields: [spaceId], references: [id])
+  userId            String
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  applicantName     String
   /// 하이픈 없는 숫자만
-  phone         String
+  phone             String
   /// 이용일 YYYY-MM-DD (KST 달력 날짜)
-  date          String
+  date              String
   /// HH:MM
-  startTime     String
-  endTime       String
-  checkedInAt DateTime?
-  checkedOutAt DateTime?
-  kioskUse String?
-  companions Json?
-  headcount     Int
-  purpose       String
-  status        ReservationStatus @default(pending)
-  reason        String?
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
+  startTime         String
+  endTime           String
+  checkedInAt       DateTime?
+  checkedOutAt      DateTime?
+  kioskUse          String?
+  companions        Json?
+  headcount         Int
+  purpose           String
+  status            ReservationStatus @default(approved)
+  reason            String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 
   @@index([spaceId, date, status])
+  @@index([date, checkedInAt])
   @@index([userId, date])
 }
 
@@ -360,7 +430,7 @@ model ClubApplication {
   user          User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   applicantName String
   motivation    String
-  contentEdits  Json              @default("[]")
+  contentEdits  Json                  @default("[]")
   status        ClubApplicationStatus @default(pending)
   reason        String?
   createdAt     DateTime              @default(now())
@@ -554,15 +624,16 @@ model SiteSettings {
 
 /// 가입 완료 전까지 보관하는 일회용 휴대전화 인증 요청
 model SignupPhoneChallenge {
-  scope String @id
-  ticketHash String @unique
-  data Json
-  phone String
-  codeHash String
-  attempts Int @default(0)
-  sentAt DateTime
+  scope         String   @id
+  ticketHash    String   @unique
+  data          Json
+  phone         String
+  codeHash      String
+  attempts      Int      @default(0)
+  sentAt        DateTime
   codeExpiresAt DateTime
-  expiresAt DateTime
+  expiresAt     DateTime
+
   @@index([expiresAt])
 }
 

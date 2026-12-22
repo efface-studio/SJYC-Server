@@ -40,7 +40,7 @@ const channel = z
   }, '공개 HTTPS 주소를 입력해 주세요.');
 export const NAV_LINKS = {
   programs: '프로그램',
-  spaces: '공간 예약',
+  spaces: '시설 이용',
   clubs: '동아리',
   kdream: '꿈드림',
   notices: '공지사항',
@@ -48,9 +48,9 @@ export const NAV_LINKS = {
 } as const;
 export const HOME_SECTIONS = {
   services: '센터 이용 바로가기',
-  programs: '모집 중인 프로그램',
+  programs: '프로그램 일정',
   news: '공지·방문 안내',
-  more: '센터 소식과 문의',
+  more: '이용 안내와 문의',
 } as const;
 function order(keys: string[]) {
   return z

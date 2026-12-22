@@ -30,7 +30,7 @@ const body = (over: Record<string, unknown> = {}) => ({
   date: weekday,
   startTime: '10:00',
   endTime: '12:00',
-  headcount: 4,
+  headcount: 1,
   phone: '010-1234-5678',
   purpose: '동아리 정기 모임',
   agreePrivacy: 'on',
@@ -58,13 +58,13 @@ describe('공간 조회', () => {
 });
 
 describe('공간 예약', () => {
-  it('로그인해야 예약하고, 대기 상태로 접수되며 전화번호는 숫자만 저장한다', async () => {
+  it('로그인해야 예약하고, 즉시 확정되며 전화번호는 숫자만 저장한다', async () => {
     const s = await createSpace(t);
     await t.http.post(`/api/v1/spaces/${s.id}/reservations`).send(body()).expect(401);
     const { user, agent } = await signedIn(t);
     const res = await agent.post(`/api/v1/spaces/${s.id}/reservations`).send(body()).expect(201);
     expect(res.body.data).toMatchObject({
-      status: 'pending',
+      status: 'approved',
       spaceName: s.name,
       applicantName: user.name,
       phone: '01012345678',
@@ -72,13 +72,13 @@ describe('공간 예약', () => {
     });
   });
 
-  it('시간 규칙·수용 인원·예약 중지를 서버가 검사한다', async () => {
+  it('시간 규칙·실제 명단 인원·예약 중지를 서버가 검사한다', async () => {
     const s = await createSpace(t, { capacity: 5 });
     const { agent } = await signedIn(t);
     const post = (over: Record<string, unknown>, id = s.id) =>
       agent.post(`/api/v1/spaces/${id}/reservations`).send(body(over));
 
-    expect((await post({ date: todayKst() })).status).toBe(400);
+    expect((await post({ date: todayKst(), startTime: '00:00' })).status).toBe(400);
     expect((await post({ date: addDays(todayKst(), 31) })).status).toBe(400);
     expect((await post({ date: sunday })).status).toBe(400);
     expect((await post({ startTime: '08:00' })).status).toBe(400);

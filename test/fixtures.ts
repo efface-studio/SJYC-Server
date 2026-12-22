@@ -1,3 +1,4 @@
+import { issueMemberNo } from '../src/users/membership';
 import type { PublishStatus, Role } from '@prisma/client';
 import argon2 from 'argon2';
 import supertest from 'supertest';
@@ -19,6 +20,9 @@ export async function createUser(
       email: opts.email ?? uniqueEmail(),
       name: opts.name ?? '테스트',
       birthDate: new Date('2000-01-12'),
+      memberNo: await issueMemberNo(t.prisma),
+      sex: '여',
+      residence: '중구',
       phone: '010-0000-1212',
       roles: opts.roles ?? ['member'],
       status: opts.status ?? 'active',

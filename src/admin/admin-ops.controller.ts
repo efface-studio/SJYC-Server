@@ -82,17 +82,6 @@ export class AdminOpsController {
     return this.ops.reservations(q);
   }
 
-  @RequirePermission('space.manage')
-  @Post('reservations/:id/decision')
-  @HttpCode(200)
-  decideReservation(
-    @CurrentUser() me: UserRow,
-    @Param('id') reservationId: string,
-    @Body(new ZodPipe(decisionBody)) body: DecisionBody,
-  ) {
-    return this.ops.decideReservation(me, reservationId, body.decision, body.reason ?? null);
-  }
-
   @RequirePermission('inquiry.answer')
   @Get('inquiries')
   inquiries(@Query(new ZodPipe(adminListQuery)) q: AdminListQuery) {

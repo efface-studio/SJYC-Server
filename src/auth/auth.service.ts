@@ -44,6 +44,7 @@ export class AuthService {
     if (
       existing &&
       (existing.status !== 'active' ||
+        existing.kioskOnly ||
         existing.emailVerified ||
         existing.signupPhoneVerifiedAt ||
         existing.temporarySignupAt ||
@@ -62,7 +63,12 @@ export class AuthService {
         passwordHash: existing?.passwordHash ?? (await argon2.hash(input.password)),
         email,
         name: input.name,
-        birthDate: input.birthDate ?? null,
+        birthDate: input.birthDate,
+        sex: input.sex,
+        residence: input.residence,
+        guardianConsent: input.guardianConsent,
+        guardianName: input.guardianName,
+        guardianRelation: input.guardianRelation,
         birthYear: input.birthYear,
         marketing: input.agreeMarketing,
       },
@@ -76,7 +82,8 @@ export class AuthService {
     requireMailDelivery();
     await this.checkVerificationLimit(email);
     const user = await this.prisma.user.findUnique({ where: { email } });
-    if (user && !user.emailVerified && user.status === 'active') await this.sendVerification(user.id, email);
+    if (user && !user.kioskOnly && !user.emailVerified && user.status === 'active')
+      await this.sendVerification(user.id, email);
   }
 
   /** 메일 링크 확인 — 성공 여부만 돌려준다 */
@@ -123,12 +130,14 @@ export class AuthService {
           });
     const user = matches.length === 1 ? matches[0] : null;
     const ok = await argon2.verify(user?.passwordHash ?? (await dummy()), password);
-    if (!user || !user.passwordHash || !ok || user.status === 'withdrawn') {
+    if (!user || user.kioskOnly || !user.passwordHash || !ok || user.status === 'withdrawn') {
       throw new AppException(
         'VALIDATION',
         'email' in identity ? BAD_LOGIN : '전화번호 또는 비밀번호를 확인해 주세요.',
       );
     }
+    if (user.guardianConsentAt && !user.guardianApprovedAt)
+      throw new AppException('FORBIDDEN', '법정대리인 동의 확인과 관리자 승인을 기다리고 있습니다.');
     if (user.status === 'suspended') {
       throw new AppException('FORBIDDEN', '이용이 제한된 계정입니다. 센터에 문의해 주세요.');
     }
@@ -172,7 +181,7 @@ export class AuthService {
     const email = rawEmail.toLowerCase();
     if (await this.limiter.exceeded(`reset:${email}`, 3, 600)) throw new AppException('RATE_LIMITED');
     const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user || !user.emailVerified || user.status !== 'active') return;
+    if (!user || user.kioskOnly || !user.emailVerified || user.status !== 'active') return;
     const token = await this.issueToken(user.id, 'reset_password', RESET_TTL_MS);
     await this.mail.send({
       to: email,

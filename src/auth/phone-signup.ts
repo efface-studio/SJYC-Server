@@ -10,24 +10,25 @@ import { randomToken, hashToken } from './tokens';
 import { logger } from '../common/logger';
 import { SignupSms } from './signup-sms';
 
-export type Enrollment = {
+import { membershipData, membershipResult } from '../users/membership';
+import { memberProfileSchema, type MemberProfile } from '../shared/domain/membership';
+export type Enrollment = MemberProfile & {
   name: string;
   email: string;
-  birthDate: string | null;
   birthYear: number;
   marketing: boolean;
   temporarySignup?: boolean;
 } & (
-  | { kind: 'password'; passwordHash: string; userId: string | null }
-  | {
-      kind: 'social';
-      provider: OAuthProvider;
-      subject: string;
-      userId: string | null;
-      originalEmail: string | null;
-      emailVerified: boolean;
-    }
-);
+    | { kind: 'password'; passwordHash: string; userId: string | null }
+    | {
+        kind: 'social';
+        provider: OAuthProvider;
+        subject: string;
+        userId: string | null;
+        originalEmail: string | null;
+        emailVerified: boolean;
+      }
+  );
 const invalid = () =>
   new AppException('VALIDATION', '인증 요청이 만료되었습니다. 회원가입을 다시 진행해 주세요.');
 const taken = () =>
@@ -95,6 +96,8 @@ export class PhoneSignup implements OnModuleInit, OnModuleDestroy {
     return this.start(row.scope, row.data as Enrollment, phone ?? row.phone, ip, row.ticketHash);
   }
   async start(scope: string, data: Enrollment, number: string, ip: string, expectedTicket?: string) {
+    // 동의하지 않은 미성년자의 신청 정보는 임시 인증 테이블에도 남기지 않는다.
+    if (!memberProfileSchema.safeParse(data).success) throw invalid();
     const phone = formatPhone(number);
     if (await this.limit.exceeded('signup-sms:ip:' + ip, 25, 3600)) throw new AppException('RATE_LIMITED');
     const ticket = randomToken();
@@ -166,11 +169,15 @@ export class PhoneSignup implements OnModuleInit, OnModuleDestroy {
         }
         const now = new Date(),
           at = now.toISOString();
+        const existing = enrollment.userId
+          ? await tx.user.findUnique({ where: { id: enrollment.userId } })
+          : null;
+        if (existing?.guardianConsentAt) throw invalid();
+        const membership = await membershipData(tx, enrollment, existing);
         const info = {
+          ...membership,
           name: enrollment.name,
           email: enrollment.email,
-          birthYear: enrollment.birthYear,
-          birthDate: enrollment.birthDate ? new Date(enrollment.birthDate) : null,
           phone: row.phone,
           signupPhoneVerifiedAt: enrollment.temporarySignup ? null : now,
           temporarySignupAt: enrollment.temporarySignup ? now : null,
@@ -220,7 +227,11 @@ export class PhoneSignup implements OnModuleInit, OnModuleDestroy {
           userId = (await tx.user.create({ data: { ...info, ...method, consents } })).id;
         }
         await tx.signupPhoneChallenge.delete({ where: { scope: row.scope } });
-        return { userId, social: enrollment.kind === 'social' };
+        return {
+          userId,
+          social: enrollment.kind === 'social',
+          ...membershipResult({ ...membership, guardianApprovedAt: null }),
+        };
       })
       .catch((e: unknown) => {
         if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw taken();

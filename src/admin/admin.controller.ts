@@ -1,3 +1,5 @@
+import { ReportsController } from '../reports/reports.controller';
+import { FacilitiesController } from './facilities.controller';
 import { Body, Controller, Get, Module, Param, Patch, Post, Header, Query } from '@nestjs/common';
 import type { User as UserRow } from '@prisma/client';
 import { z } from 'zod';
@@ -92,7 +94,13 @@ export class AdminController {
 
 @Module({
   imports: [AuthModule],
-  controllers: [AdminController, AdminContentController, AdminOpsController],
+  controllers: [
+    ReportsController,
+    FacilitiesController,
+    AdminController,
+    AdminContentController,
+    AdminOpsController,
+  ],
   providers: [MemberActions, AdminService, AdminContentService, AdminOpsService],
   exports: [AdminOpsService],
 })

@@ -1,3 +1,4 @@
+import { CloseUsage } from './close-usage';
 import { OpenActivity } from '../common/auth';
 import { Body, Controller, Get, Module, Param, Post, Query } from '@nestjs/common';
 import type { User as UserRow } from '@prisma/client';
@@ -8,7 +9,7 @@ import { type ReservationInput, reservationSchema } from '../shared/domain/schem
 import { SpacesService } from './spaces.service';
 
 const dateQuery = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: '날짜 형식을 확인해 주세요.' }),
+  date: z.iso.date(),
 });
 
 @Controller()
@@ -54,5 +55,5 @@ export class SpacesController {
   }
 }
 
-@Module({ controllers: [SpacesController], providers: [SpacesService] })
+@Module({ controllers: [SpacesController], providers: [SpacesService, CloseUsage] })
 export class SpacesModule {}

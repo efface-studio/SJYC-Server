@@ -15,6 +15,7 @@ import type {
 import { historyEntry, toApplication, toProgram } from './program.mapper';
 
 export interface ProgramQuery {
+  month?: string;
   q?: string;
   categoryId?: string;
   recruitStatus?: RecruitStatus;
@@ -87,9 +88,20 @@ export class ProgramsService {
    */
   async list(q: ProgramQuery): Promise<Page<Program>> {
     const text = q.q?.trim();
+    const calendar: Prisma.ProgramWhereInput[] = [];
+    if (q.month) {
+      const start = new Date(q.month + '-01T00:00:00+09:00');
+      const end = new Date(q.month + '-01T00:00:00Z');
+      end.setUTCMonth(end.getUTCMonth() + 1);
+      end.setUTCHours(-9);
+      calendar.push({
+        OR: [{ recruitEndsAt: { gte: start, lt: end } }, { startsAt: { lt: end }, endsAt: { gte: start } }],
+      });
+    }
     const rows = await this.prisma.program.findMany({
       where: {
         status: 'published',
+        AND: calendar,
         ...(q.categoryId ? { categoryId: q.categoryId } : {}),
         ...(text
           ? {
@@ -109,7 +121,8 @@ export class ProgramsService {
       .sort(
         (a, b) =>
           ORDER[a.recruitStatus] - ORDER[b.recruitStatus] ||
-          Date.parse(a.recruitEndsAt) - Date.parse(b.recruitEndsAt),
+          Date.parse(a.recruitEndsAt) - Date.parse(b.recruitEndsAt) ||
+          a.id.localeCompare(b.id),
       );
     const start = (q.page - 1) * q.pageSize;
     return {

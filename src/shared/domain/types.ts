@@ -23,6 +23,11 @@ export interface User {
   name: string;
   phone: string | null;
   birthYear: number | null;
+  birthDate?: string | null;
+  memberNo?: string | null;
+  pendingApproval?: boolean;
+  sex?: string | null;
+  residence?: string | null;
   roles: Role[];
   status: UserStatus;
   emailVerified: boolean;
@@ -58,6 +63,7 @@ export type PublishStatus = 'draft' | 'published' | 'hidden';
 export type RecruitStatus = 'upcoming' | 'open' | 'full' | 'closed';
 
 export interface Program {
+  branch?: string;
   id: string;
   title: string;
   categoryId: string;
@@ -303,6 +309,10 @@ export interface MyAttendance {
 /* ---------- 공간 예약 ---------- */
 
 export interface Space {
+  branch?: string;
+  category?: string;
+  maxHours?: number;
+  reportProgram?: string;
   id: string;
   name: string;
   floor: string;
@@ -321,6 +331,9 @@ export interface TimeSlot {
 export type ReservationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 export interface SpaceReservation {
+  branch?: string;
+  actualCount?: number;
+  kioskUse?: string | null;
   checkedInAt?: string | null;
   checkedOutAt?: string | null;
   id: string;
@@ -446,7 +459,7 @@ export interface DashboardSummary {
   applicationsSubmitted: number;
   applicationsInPeriod: number;
   clubApplicationsPending: number;
-  reservationsPending: number;
+  reservationsToday: number;
   inquiriesOpen: number;
   noticesPublished: number;
   recentApplications: ProgramApplication[];

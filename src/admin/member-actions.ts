@@ -12,6 +12,7 @@ import { historyEntry } from '../programs/program.mapper';
 import { lockProgram, nextReceiptNo } from '../programs/programs.service';
 import { canManageUser } from '../shared/domain/permissions';
 import { profileSchema } from '../shared/domain/schemas';
+import { awaitingApproval } from '../users/membership';
 
 export const memberAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('profile'), ...profileSchema.pick({ name: true, phone: true }).shape }),
@@ -83,6 +84,8 @@ export class MemberActions {
       if (actor.id === id && !['join-club', 'enroll', 'sign-out'].includes(input.action)) {
         throw new AppException('FORBIDDEN', '이 작업은 본인 계정에 수행할 수 없습니다.');
       }
+      if (awaitingApproval(target) && ['join-club', 'enroll', 'reset-password'].includes(input.action))
+        throw new AppException('CONFLICT', '법정대리인 동의 확인 후 가입을 먼저 승인해 주세요.');
       let resetUrl: string | undefined;
       let detail = '';
       switch (input.action) {
@@ -93,6 +96,8 @@ export class MemberActions {
           });
           break;
         case 'reset-password': {
+          if (target.kioskOnly)
+            throw new AppException('CONFLICT', '키오스크 전용 회원은 비밀번호를 사용하지 않습니다.');
           if (target.status !== 'active')
             throw new AppException('CONFLICT', '활성 회원만 비밀번호를 재설정할 수 있습니다.');
           const token = randomToken();

@@ -12,6 +12,7 @@ export function toProgram(p: ProgramRow, now = new Date()): Program {
     description: p.description,
     target: p.target,
     place: p.place,
+    branch: p.branch,
     startsAt: p.startsAt.toISOString(),
     endsAt: p.endsAt.toISOString(),
     recruitStartsAt: p.recruitStartsAt.toISOString(),
