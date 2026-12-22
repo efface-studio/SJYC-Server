@@ -23,7 +23,7 @@ import {
   signupSchema,
 } from '../shared/domain/schemas';
 import type { Session } from '../shared/domain/types';
-import { toUser } from '../users/user.mapper';
+import { toSelf } from '../users/user.mapper';
 import { AuthService } from './auth.service';
 import { SessionService } from './session.service';
 
@@ -44,7 +44,7 @@ export class AuthController {
   @Get('session')
   session(@Req() req: AuthedRequest): Session {
     if (!req.user || !req.session) throw new AppException('UNAUTHENTICATED');
-    return { user: toUser(req.user), expiresAt: req.session.expiresAt.toISOString() };
+    return { user: toSelf(req.user), expiresAt: req.session.expiresAt.toISOString() };
   }
 
   @RememberDevice()
@@ -70,7 +70,7 @@ export class AuthController {
       input.audience,
     );
     this.sessions.setCookie(res, token, expiresAt);
-    return { user: toUser(user), expiresAt: expiresAt.toISOString() };
+    return { user: toSelf(user), expiresAt: expiresAt.toISOString() };
   }
 
   @Public()
@@ -125,16 +125,18 @@ export class AuthController {
   ) {
     const result = await this.phone.confirm(String(req.cookies?.[phoneCookie] ?? ''), body.code);
     clearPhoneTicket(res);
+    const { memberNo, pendingApproval } = result;
+    if (pendingApproval) return { signedIn: false, memberNo, pendingApproval };
     if (result.social) {
       try {
         const session = await this.sessions.create(result.userId, req.get('user-agent'));
         this.sessions.setCookie(res, session.token, session.expiresAt);
       } catch (error) {
-        if (error instanceof ContactRequired) return { signedIn: false };
+        if (error instanceof ContactRequired) return { signedIn: false, memberNo, pendingApproval };
         throw error;
       }
     }
-    return { signedIn: result.social };
+    return { signedIn: result.social, memberNo, pendingApproval };
   }
 
   @Public()

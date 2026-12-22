@@ -1,5 +1,7 @@
+import { KioskMembershipController } from './kiosk-membership.controller';
 import { Body, Controller, Get, Header, Module, Post, Put, Param, Req, Res } from '@nestjs/common';
 import { z } from 'zod';
+import { companionSchema } from '../shared/domain/membership';
 import type { Request, Response } from 'express';
 import { Public, RequirePermission } from '../common/auth';
 import { ZodPipe } from '../common/zod.pipe';
@@ -33,9 +35,11 @@ const actions = z.discriminatedUnion('kind', [
       .array(z.string().regex(/^\d\d:00$/))
       .min(1)
       .max(24),
-    party: partySchema,
+    party: z.array(z.never()).optional(),
+    companionNos: companionSchema.default([]),
   }),
-  z.object({ kind: z.enum(['start', 'attend', 'cancelApplication']), id }),
+  z.object({ kind: z.literal('start'), id, companionNos: companionSchema }),
+  z.object({ kind: z.enum(['attend', 'cancelApplication']), id }),
   z.object({ kind: z.literal('enroll'), id, wait: z.boolean(), agree: z.literal(true) }),
   z.object({ kind: z.literal('onsite'), id, party: partySchema, requestId }),
   z.object({ kind: z.literal('rent'), loan: loanSchema, guest: guestApplicantSchema.optional() }),
@@ -95,6 +99,7 @@ export class KioskController {
         description: true,
         target: true,
         place: true,
+        branch: true,
         startsAt: true,
         endsAt: true,
         recruitStartsAt: true,
@@ -111,8 +116,8 @@ export class KioskController {
     @Body(new ZodPipe(list)) q: z.infer<typeof list>,
   ) {
     if (q.kind === 'rentals') return this.rentals.list(await this.sessions.owner(req, q.guest));
-    const user = await this.sessions.member(req);
-    if (q.kind === 'bookings') return this.kiosk.bookings(user.id);
+    const user = await this.sessions.member(req, q.kind === 'bookings');
+    if (q.kind === 'bookings') return this.kiosk.bookings(user, await this.sessions.spaceOnly(req));
     if (q.kind === 'applications') return this.kiosk.applications(user.id);
     return this.kiosk.sessions(user.id);
   }
@@ -126,18 +131,18 @@ export class KioskController {
         ? this.kiosk.guestVisit(a.requestId, a.containsYouth, a.party)
         : this.kiosk.onsite(a.id, a.party, a.requestId);
     }
-    const user = await this.sessions.member(req);
+    const user = await this.sessions.member(req, ['quote', 'reserve', 'start', 'end'].includes(a.kind));
     switch (a.kind) {
       case 'enter':
       case 'leave':
         return this.kiosk.visit(user, a.kind === 'leave', a.requestId);
       case 'quote':
       case 'reserve':
-        return this.kiosk.reserve(user, a.id, a.starts, a.party, a.kind === 'quote');
+        return this.kiosk.reserve(user, a.id, a.starts, a.companionNos, a.kind === 'quote');
       case 'start':
-        return this.kiosk.startBooking(user.id, a.id);
+        return this.kiosk.startBooking(user.id, a.id, a.companionNos);
       case 'end':
-        return this.kiosk.finishBookings(user.id, a.ids);
+        return this.kiosk.finishBookings(user.id, a.ids, await this.sessions.spaceOnly(req));
       case 'attend':
         return this.kiosk.attend(user.id, a.id);
       case 'enroll':
@@ -159,7 +164,7 @@ export class KioskProgramSettings {
 }
 @Module({
   imports: [RentalsModule, AuthModule, ProgramsModule, AttendanceModule],
-  controllers: [KioskController, KioskProgramSettings],
+  controllers: [KioskController, KioskProgramSettings, KioskMembershipController],
   providers: [KioskService, KioskSession],
 })
 export class KioskModule {}

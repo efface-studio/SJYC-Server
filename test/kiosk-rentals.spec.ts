@@ -203,16 +203,15 @@ it('현장 시간·횟수를 확인한 뒤 같은 회원의 겹치는 시간대�
       where: { userId: u.id },
       orderBy: { startTime: 'asc' },
     });
-    expect(mine).toHaveLength(2);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ startTime: '10:00', endTime: '12:00' });
     expect(mine[0]!.checkedInAt).not.toBeNull();
     await send({ kind: 'end', ids: [mine[0]!.id, 'unknown'] }).expect(409);
     await send({ kind: 'end', ids: mine.map((r) => r.id) }).expect(201);
     expect(
       (await t.prisma.spaceReservation.findUniqueOrThrow({ where: { id: mine[0]!.id } })).checkedOutAt,
     ).not.toBeNull();
-    expect((await t.prisma.spaceReservation.findUniqueOrThrow({ where: { id: mine[1]!.id } })).status).toBe(
-      'cancelled',
-    );
+    expect(await t.prisma.spaceAttendee.count({ where: { reservationId: mine[0]!.id } })).toBe(1);
   } finally {
     vi.useRealTimers();
   }

@@ -1,3 +1,4 @@
+import type { ContactSettings } from '../domain/login-contact';
 import type { SettingsRecord } from '../domain/site-settings';
 /**
  * 개발용 데이터.
@@ -46,7 +47,10 @@ export interface MockMembership {
 }
 
 export interface MockDb {
+  pendingSignup?: { email: string; phone: string; sentAt: number; attempts: number; expiresAt: number };
+  profilePhotos?: Record<string, string>;
   siteSettings?: SettingsRecord;
+  loginContact?: ContactSettings;
   version: 8;
   notifications: Notification[];
   media: MediaItem[];
@@ -57,7 +61,7 @@ export interface MockDb {
   policies: PolicyDoc[];
   seq: number;
   /** managedClubIds 는 clubManagers 에서 계산해 내려준다 */
-  users: (Omit<User, 'managedClubIds'> & { password: string })[];
+  users: (Omit<User, 'managedClubIds'> & { password: string; signupPhoneVerifiedAt?: string })[];
   clubManagers: { clubId: string; userId: string; assignedAt: string }[];
   categories: ProgramCategory[];
   programs: Program[];
@@ -87,6 +91,7 @@ export function createSeed(now = new Date()): MockDb {
     { key: 'marketing', required: false, agreed: marketing, agreedAt: marketing ? at(-120) : null },
   ];
 
+  let serial = 0;
   const user = (
     id: string,
     email: string,
@@ -99,6 +104,12 @@ export function createSeed(now = new Date()): MockDb {
     name,
     phone: '010-0000-0000',
     birthYear: 2009,
+    birthDate: String(extra.birthYear ?? 2009) + '-01-01',
+    sex: serial % 2 ? '여' : '남',
+    residence: serial % 3 ? '중구' : '타지역',
+    memberNo:
+      String(++serial).padStart(5, '0') +
+      new Date(Date.parse(at(-120)) + 9 * 3600000).toISOString().slice(1, 4),
     roles,
     status: 'active',
     emailVerified: true,
@@ -566,7 +577,7 @@ export function createSeed(now = new Date()): MockDb {
       endTime: '18:00',
       headcount: 4,
       purpose: '시험 대비 그룹 스터디',
-      status: 'pending',
+      status: 'approved',
       reason: null,
       createdAt: at(-1, 13),
     },

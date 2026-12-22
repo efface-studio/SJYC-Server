@@ -1,3 +1,4 @@
+import { MembershipController } from '../users/membership.controller';
 import { Body, Controller, Delete, Get, HttpCode, Module, Patch, Post, Put, Res } from '@nestjs/common';
 import type { User as UserRow } from '@prisma/client';
 import { NotificationKind, Prisma } from '@prisma/client';
@@ -11,7 +12,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { type ProfileInput, profileSchema } from '../shared/domain/schemas';
 import type { ConsentRecord, Notification, User } from '../shared/domain/types';
-import { toUser } from '../users/user.mapper';
+import { toSelf } from '../users/user.mapper';
 
 import { phoneUpdate } from '../auth/login-contact';
 import { AppException } from '../common/app-exception';
@@ -85,7 +86,7 @@ export class MeController {
           throw new AppException('CONFLICT', '회원 정보가 변경되었습니다. 다시 확인해 주세요.');
         throw err;
       });
-    return toUser(u);
+    return toSelf(u);
   }
 
   /** 탈퇴 — 상태를 바꾸고 모든 기기에서 로그아웃한다 (보관 의무가 있는 기록은 정책 기간 동안 유지) */
@@ -135,5 +136,5 @@ export class MeController {
   }
 }
 
-@Module({ imports: [AuthModule], controllers: [MeController] })
+@Module({ imports: [AuthModule], controllers: [MeController, MembershipController] })
 export class MeModule {}

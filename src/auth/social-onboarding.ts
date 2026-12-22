@@ -6,22 +6,25 @@ import { AppException } from '../common/app-exception';
 import { env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
-import { todayKst } from '../shared/lib/format';
+import { memberFields, checkGuardian } from '../shared/domain/membership';
 import { profileSchema, forgotPasswordSchema } from '../shared/domain/schemas';
 import { hashToken, randomToken } from './tokens';
 import type { ProviderProfile } from './social-profile';
 
-export const onboardingInput = profileSchema.pick({ name: true, phone: true }).extend({
-  email: forgotPasswordSchema.shape.email.transform((email) => email.toLowerCase()),
-  birthDate: z.iso.date().refine((d) => d >= '1920-01-01' && d <= todayKst(), '생년월일을 확인해 주세요.'),
-  code: z
-    .string()
-    .regex(/^\d{6}$/)
-    .optional(),
-  agreeTerms: z.boolean(),
-  agreePrivacy: z.boolean(),
-  agreeMarketing: z.boolean(),
-});
+export const onboardingInput = profileSchema
+  .pick({ name: true, phone: true })
+  .extend({
+    email: forgotPasswordSchema.shape.email.transform((email) => email.toLowerCase()),
+    ...memberFields,
+    code: z
+      .string()
+      .regex(/^\d{6}$/)
+      .optional(),
+    agreeTerms: z.boolean(),
+    agreePrivacy: z.boolean(),
+    agreeMarketing: z.boolean(),
+  })
+  .superRefine(checkGuardian);
 interface Draft {
   provider: OAuthProvider;
   subject: string;
@@ -60,7 +63,7 @@ export class SocialOnboarding {
       name: user?.name || profile.name || '',
       email: user?.email || profile.email || '',
       phone: user?.phone || profile.phone || '',
-      birthDate: user?.birthDate?.toISOString().slice(0, 10) || profile.birthDate || '',
+      birthDate: '',
       verifiedEmail: user?.emailVerified ? user.email : (profile.verifiedEmail ?? null),
     };
     await this.redis.set(draftKey(token), JSON.stringify(draft), 'EX', 900);
@@ -106,6 +109,11 @@ export class SocialOnboarding {
         emailVerified: input.email === draft.verifiedEmail,
         name: input.name,
         birthDate: input.birthDate,
+        sex: input.sex,
+        residence: input.residence,
+        guardianConsent: input.guardianConsent,
+        guardianName: input.guardianName,
+        guardianRelation: input.guardianRelation,
         birthYear: Number(input.birthDate.slice(0, 4)),
         marketing: input.agreeMarketing,
       },

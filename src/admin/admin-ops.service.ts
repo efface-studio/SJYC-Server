@@ -1,3 +1,7 @@
+import { clockKst, ARRIVAL_GRACE_MS } from '../shared/domain/space';
+import { todayKst } from '../shared/lib/format';
+import { lockSpace } from '../spaces/occupancy';
+import { reportProgram } from '../reports/performance';
 import { Injectable } from '@nestjs/common';
 import { Prisma, type User as UserRow } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -21,8 +25,37 @@ import type {
   Space,
   SpaceReservation,
 } from '../shared/domain/types';
-import { toReservation, toSpace } from '../spaces/space.mapper';
+import { toReservation, toAdminSpace } from '../spaces/space.mapper';
 import { type AdminListQuery, orderOf, statusIn } from './admin-query';
+
+// 검색어와 상태에 각각 OR 조건이 있으므로 상위 목록에서는 AND로 묶는다.
+function reservationFilter(status?: string, now = new Date()): Prisma.SpaceReservationWhereInput {
+  const confirmed = { status: 'approved' } satisfies Prisma.SpaceReservationWhereInput;
+  if (status === 'reserved' || status === 'unclaimed') {
+    const deadline = new Date(+now - ARRIVAL_GRACE_MS);
+    const day = todayKst(deadline);
+    const expired = {
+      OR: [{ date: { lt: day } }, { date: day, startTime: { lte: clockKst(deadline) } }],
+    };
+    const waiting = { ...confirmed, checkedInAt: null, checkedOutAt: null };
+    if (status === 'reserved') return { ...waiting, NOT: expired };
+    // 개방 처리 전후 모두 미입실 목록에 유지한다. 취소 사유는 관리자가 작성하므로 판정에 쓰지 않는다.
+    return { OR: [{ ...waiting, ...expired }, { noShowAt: { not: null } }] };
+  }
+  const day = todayKst(now);
+  const ended = {
+    OR: [{ date: { lt: day } }, { date: day, endTime: { lte: clockKst(now) } }],
+  };
+  if (status === 'inUse') {
+    return { ...confirmed, checkedInAt: { not: null }, checkedOutAt: null, NOT: ended };
+  }
+  if (status === 'checkedOut') {
+    return { ...confirmed, OR: [{ checkedOutAt: { not: null } }, { checkedInAt: { not: null }, ...ended }] };
+  }
+  if (status === 'cancelled') return { status, noShowAt: null };
+  const saved = statusIn(status, ['pending', 'approved', 'rejected'] as const);
+  return saved ? { status: saved } : {};
+}
 
 export type Decision = 'approved' | 'rejected';
 const NOT_FOUND = () => new AppException('NOT_FOUND');
@@ -154,13 +187,17 @@ export class AdminOpsService {
   /* ---------- 공간·예약 ---------- */
 
   async spaces(): Promise<Space[]> {
-    const rows = await this.prisma.space.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
-    return rows.map(toSpace);
+    const rows = await this.prisma.space.findMany({
+      where: { retiredAt: null },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map(toAdminSpace);
   }
 
   async updateSpace(actor: UserRow, id: string, input: SpaceFormInput): Promise<Space> {
     return this.prisma.$transaction(async (tx) => {
-      if (!(await tx.space.findUnique({ where: { id } }))) throw NOT_FOUND();
+      await lockSpace(tx, id);
+      if (input.reportProgram) reportProgram(input.reportProgram);
       const s = await tx.space.update({ where: { id }, data: input });
       await this.audit.record(
         actor,
@@ -172,17 +209,16 @@ export class AdminOpsService {
         },
         tx,
       );
-      return toSpace(s);
+      return toAdminSpace(s);
     });
   }
 
   async reservations(
     q: AdminListQuery & { spaceId?: string; date?: string },
   ): Promise<Page<SpaceReservation>> {
-    const status = statusIn(q.status, ['pending', 'approved', 'rejected', 'cancelled'] as const);
     const text = q.q?.trim();
     const where: Prisma.SpaceReservationWhereInput = {
-      ...(status ? { status } : {}),
+      AND: [reservationFilter(q.status)],
       ...(q.spaceId ? { spaceId: q.spaceId } : {}),
       ...(q.date ? { date: q.date } : {}),
       ...(text
@@ -201,52 +237,12 @@ export class AdminOpsService {
       this.prisma.spaceReservation.findMany({
         where,
         orderBy,
-        include: { space: true },
+        include: { space: true, _count: { select: { attendees: true } } },
         ...pageArgs(q.page, q.pageSize),
       }),
       this.prisma.spaceReservation.count({ where }),
     ]);
     return toPage(rows.map(toReservation), total, q.page, q.pageSize);
-  }
-
-  async decideReservation(
-    actor: UserRow,
-    id: string,
-    decision: Decision,
-    reason: string | null,
-  ): Promise<SpaceReservation> {
-    const r = requireReason(decision, reason);
-    return this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.spaceReservation.updateMany({
-        where: { id, status: 'pending' },
-        data: { status: decision, reason: r },
-      });
-      const res = await tx.spaceReservation.findUnique({ where: { id }, include: { space: true } });
-      if (!res) throw NOT_FOUND();
-      if (count === 0)
-        throw new AppException('CONFLICT', '이미 처리된 예약입니다.', { reason: 'INVALID_STATE' });
-      await this.notifications.notify(
-        {
-          userId: res.userId,
-          kind: 'reservation',
-          title: `공간 예약이 ${word(decision, '확정')}되었습니다`,
-          body: `${res.space.name} · ${res.date} ${res.startTime}–${res.endTime}${r ? ` · 사유: ${r}` : ''}`,
-          link: '/my#reservations',
-        },
-        tx,
-      );
-      await this.audit.record(
-        actor,
-        {
-          action: `reservation.${decision}`,
-          targetType: 'reservation',
-          targetId: id,
-          summary: `공간 예약 ${word(decision, '확정')}: ${res.applicantName} · ${res.space.name} ${res.date} ${res.startTime}`,
-        },
-        tx,
-      );
-      return toReservation(res);
-    });
   }
 
   /* ---------- 문의 ---------- */

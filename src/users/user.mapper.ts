@@ -8,7 +8,9 @@ export function toUser(
 ): User {
   return {
     id: u.id,
-    email: u.email,
+    email: u.kioskOnly ? '' : u.email,
+    memberNo: u.memberNo,
+    pendingApproval: !!u.guardianConsentAt && !u.guardianApprovedAt,
     name: u.name,
     phone: u.phone,
     birthYear: u.birthYear,
@@ -20,5 +22,15 @@ export function toUser(
     createdAt: u.createdAt.toISOString(),
     managedClubIds,
     permissionScope: u.permissionScope,
+  };
+}
+
+/** 생년월일 전체와 실적용 정보는 로그인한 회원에게만 내려준다. */
+export function toSelf(u: Parameters<typeof toUser>[0]): User {
+  return {
+    ...toUser(u),
+    birthDate: u.birthDate?.toISOString().slice(0, 10) ?? null,
+    sex: u.sex,
+    residence: u.residence,
   };
 }

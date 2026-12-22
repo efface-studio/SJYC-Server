@@ -14,3 +14,7 @@ coverage/
 .vscode/*
 !.vscode/extensions.json
 .claude/
+
+# 센터 운영 자료와 양식은 비공개로 관리한다.
+assets/report-templates/
+*.xlsx

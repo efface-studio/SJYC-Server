@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { checkGuardian, companionSchema, memberFields, memberName, readCompanions } from './membership';
 
 /**
  * 폼 입력 검증 스키마. 클라이언트 검증은 사용성 목적이며 서버가 같은 규칙으로 다시 검증한다.
@@ -54,18 +55,12 @@ const currentYear = new Date().getFullYear();
 
 export const signupSchema = z
   .object({
-    name,
+    name: memberName,
     email,
-    phone,
-    birthDate: z.iso
-      .date()
-      .refine(
-        (d) => d >= '1920-01-01' && d <= new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }),
-        '생년월일을 확인해 주세요.',
-      )
-      .optional(),
     password,
     passwordConfirm: z.string(),
+    phone,
+    ...memberFields,
     birthYear: z.coerce
       .number({ error: '출생 연도를 입력해 주세요.' })
       .int()
@@ -75,7 +70,8 @@ export const signupSchema = z
     agreePrivacy: checked,
     agreeMarketing: optionalChecked,
   })
-  .refine((v) => !v.birthDate || Number(v.birthDate.slice(0, 4)) === v.birthYear, {
+  .superRefine(checkGuardian)
+  .refine((v) => Number(v.birthDate.slice(0, 4)) === v.birthYear, {
     path: ['birthDate'],
     message: '생년월일을 확인해 주세요.',
   })
@@ -120,9 +116,13 @@ const inquiryCategory = z.enum(['program', 'space', 'club', 'account', 'etc'], {
 
 export const reservationSchema = z
   .object({
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: '이용 날짜를 선택해 주세요.' }),
+    date: z.iso.date({ error: '이용 날짜를 선택해 주세요.' }),
     startTime: time,
     endTime: time,
+    companionNos: z.preprocess(
+      (v) => (typeof v === 'string' ? readCompanions(v) : v),
+      companionSchema.optional(),
+    ),
     headcount: z.coerce
       .number({ error: '이용 인원을 입력해 주세요.' })
       .int({ error: '이용 인원은 정수로 입력해 주세요.' })
@@ -135,6 +135,10 @@ export const reservationSchema = z
       .min(5, { error: '이용 목적을 5자 이상 입력해 주세요.' })
       .max(300, { error: '300자 이하로 입력해 주세요.' }),
     agreePrivacy: checked,
+  })
+  .refine((v) => v.headcount === 1 + (v.companionNos?.length ?? 0), {
+    path: ['headcount'],
+    message: '대표자와 동반 회원의 인원수를 확인해 주세요.',
   })
   .refine((v) => v.startTime < v.endTime, {
     error: '종료 시간은 시작 시간 이후여야 합니다.',
@@ -180,6 +184,12 @@ export const policyFormSchema = z.object({
 });
 
 export const spaceFormSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  branch: z.string().trim().min(1).max(60).optional(),
+  category: z.string().trim().min(1).max(60).optional(),
+  floor: z.string().trim().min(1).max(40).optional(),
+  maxHours: z.coerce.number().int().min(1).max(12).optional(),
+  reportProgram: z.string().trim().min(1).max(120).optional(),
   description: z.string().trim().min(1, { error: '설명을 입력해 주세요.' }).max(500),
   capacity: z.coerce.number({ error: '수용 인원을 입력해 주세요.' }).int().min(1).max(1000),
   reservable: optionalChecked,
@@ -206,6 +216,7 @@ export const noticeFormSchema = z.object({
 
 export const programFormSchema = z
   .object({
+    branch: z.string().trim().min(1).max(60).optional(),
     title: z.string().trim().min(2, { error: '제목을 2자 이상 입력해 주세요.' }).max(100),
     categoryId: z.string().min(1, { error: '분류를 선택해 주세요.' }),
     summary: z

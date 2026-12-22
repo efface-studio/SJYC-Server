@@ -1,3 +1,4 @@
+import { requireConfirmed } from '../users/membership';
 import { Injectable } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
@@ -55,16 +56,38 @@ export class KioskSession {
     await this.redis.set('kiosk:member:' + device + ':' + hashToken(token), user.id, 'EX', 120);
     return { token, name: user.name };
   }
-  async member(req: Request) {
+  async confirmSpaceIdentity(req: Request, ticket: string) {
     const device = await this.device(req);
-    const userId = await this.redis.getex(this.key(req, device), 'EX', 120);
+    const userId = await this.redis.getdel('kiosk:confirm:' + device + ':' + hashToken(ticket));
+    if (!userId)
+      throw new AppException('UNAUTHENTICATED', '본인 확인 시간이 지났습니다. 다시 조회해 주세요.');
+    const user = await this.db.user.findUniqueOrThrow({ where: { id: userId } });
+    requireConfirmed(user);
+    const token = randomToken();
+    await this.redis.set('kiosk:space:' + device + ':' + hashToken(token), user.id, 'EX', 120);
+    return { token, name: user.name.slice(0, 1) + '**', spaceOnly: true };
+  }
+  async spaceOnly(req: Request) {
+    const device = await this.device(req);
+    return !(await this.redis.exists(this.key(req, device)));
+  }
+  async member(req: Request, allowSpaceOnly = false) {
+    const device = await this.device(req);
+    const key = this.key(req, device);
+    const userId =
+      (await this.redis.getex(key, 'EX', 120)) ||
+      (allowSpaceOnly
+        ? await this.redis.getex(key.replace('kiosk:member:', 'kiosk:space:'), 'EX', 120)
+        : null);
     const user = userId && (await this.db.user.findFirst({ where: { id: userId, status: 'active' } }));
-    if (!user) throw new AppException('UNAUTHENTICATED', '이용 시간이 끝났습니다. 다시 로그인해 주세요.');
+    if (!user || (user.guardianConsentAt && !user.guardianApprovedAt))
+      throw new AppException('UNAUTHENTICATED', '이용 시간이 끝났습니다. 다시 로그인해 주세요.');
     return user;
   }
   async logout(req: Request) {
     const device = await this.device(req);
-    await this.redis.del(this.key(req, device));
+    const key = this.key(req, device);
+    await this.redis.del(key, key.replace('kiosk:member:', 'kiosk:space:'));
     return { closed: true };
   }
   async owner(req: Request, guest?: z.infer<typeof guestSchema>) {

@@ -18,6 +18,10 @@ if (!client) {
 
 /** [원본, 대상] — 모두 DOM·Next 에 의존하지 않는 순수 TS */
 const FILES = [
+  ['src/domain/membership.ts', 'domain/membership.ts'],
+  ['src/domain/login-contact.ts', 'domain/login-contact.ts'],
+  ['src/domain/check-in-location.ts', 'domain/check-in-location.ts'],
+  ['src/domain/developer-console.ts', 'domain/developer-console.ts'],
   ['src/domain/mobile-banners.ts', 'domain/mobile-banners.ts'],
   ['src/domain/site-settings.ts', 'domain/site-settings.ts'],
   ['src/domain/types.ts', 'domain/types.ts'],

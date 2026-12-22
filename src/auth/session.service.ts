@@ -43,6 +43,8 @@ export class SessionService {
       where: { id: userId },
       include: { managedClubs: { select: { clubId: true } } },
     });
+    if (account.guardianConsentAt && !account.guardianApprovedAt)
+      throw new AppException('FORBIDDEN', '관리자 가입 승인 대기 중입니다.');
     if (account.status !== 'active') throw new AppException('FORBIDDEN');
     if (operatorLogin) {
       const permissionScope = await effectiveScope(this.prisma, account.id, account.roles);
@@ -77,6 +79,7 @@ export class SessionService {
       include: { user: { include: { managedClubs: { select: { clubId: true } } } } },
     });
     if (!s || s.expiresAt.getTime() <= Date.now() || s.user.status !== 'active') return null;
+    if (s.user.guardianConsentAt && !s.user.guardianApprovedAt) return null;
     const audience = token.startsWith('user.') ? 'user' : s.operatorLogin ? 'admin' : 'user';
     if (!hasVerifiedContact(s.user) && !(await readContact(this.prisma, audience)).rule) {
       if (can(s.user, 'admin.access')) {

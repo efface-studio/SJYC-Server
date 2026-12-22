@@ -7,7 +7,6 @@ export interface ProviderProfile {
   email?: string;
   verifiedEmail?: string;
   phone?: string;
-  birthDate?: string;
 }
 
 export function appleProfile(
@@ -23,12 +22,6 @@ export function appleProfile(
     email: address,
     verifiedEmail: payload.email_verified === true || payload.email_verified === 'true' ? address : undefined,
   };
-}
-
-function birthday(year?: string | null, day?: string | null) {
-  const md = day?.replace('-', '');
-  const date = year && md?.length === 4 ? year + '-' + md.slice(0, 2) + '-' + md.slice(2) : '';
-  return z.iso.date().safeParse(date).success ? date : undefined;
 }
 
 function phone(raw?: string | null) {
@@ -52,9 +45,6 @@ export function kakaoProfile(data: unknown): ProviderProfile {
           is_email_valid: z.boolean().optional(),
           is_email_verified: z.boolean().optional(),
           phone_number: text,
-          birthyear: text,
-          birthday: text,
-          birthday_type: text,
         })
         .optional(),
     })
@@ -66,7 +56,6 @@ export function kakaoProfile(data: unknown): ProviderProfile {
     email,
     verifiedEmail: a?.is_email_verified && a.is_email_valid ? email : undefined,
     phone: phone(a?.phone_number),
-    birthDate: a?.birthday_type === 'LUNAR' ? undefined : birthday(a?.birthyear, a?.birthday),
   };
 }
 
@@ -79,8 +68,6 @@ export function naverProfile(data: unknown): ProviderProfile {
         name: text,
         email: text,
         mobile: text,
-        birthyear: text,
-        birthday: text,
       }),
     })
     .parse(data);
@@ -89,6 +76,5 @@ export function naverProfile(data: unknown): ProviderProfile {
     name: a.name ?? undefined,
     email: a.email?.trim().toLowerCase(),
     phone: phone(a.mobile),
-    birthDate: birthday(a.birthyear, a.birthday),
   };
 }
